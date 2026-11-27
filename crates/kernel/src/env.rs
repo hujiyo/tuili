@@ -560,12 +560,11 @@ pub const MAX_OR_BRANCHES: usize = 8;
 /// least one of the branches must be proved; `exists x : T, P x` means some
 /// concrete declared individual of type `T` must make `P x` true.
 ///
-/// The kernel represents both compound forms by their impredicative encoding
-/// (see [`or_type`] and [`exists_type`]), so a rule's declared type stays a
-/// plain telescope and the kernel can check a step's proof term after the
-/// certificate has recorded which branch / witness was used. The declaration
-/// keeps the surface structure because the reasoner and the certificate checker
-/// must know exactly which branches and which witness binder exist.
+/// The kernel represents a disjunction premise as a nested sum type
+/// (`A ⊎ B ⊎ …`, see [`or_type`]) and an existential premise as a dependent
+/// pair (`Σ (w : A), B`, see [`exists_type`]). The declaration keeps the
+/// surface structure because the reasoner and the certificate checker must
+/// know exactly which branches and which witness binder exist.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PremiseDecl {
     /// The optional binder name; unnamed premises get `_p{i}`.
@@ -607,56 +606,36 @@ impl PremiseDecl {
 
     /// The kernel type of this premise, written in the rule telescope prefix.
     ///
-    /// Plain premises keep their written type. Compound premises use the
-    /// impredicative encoding so the kernel can check the branch/witness
-    /// introduction term as an ordinary proof.
+    /// Plain premises keep their written type. A disjunction premise becomes a
+    /// nested binary sum (`A ⊎ B ⊎ …`), and an existential premise becomes a
+    /// dependent pair (`Σ (w : A), B`); the certificate picks the branch or
+    /// supplies the witness with the corresponding constructor.
     pub fn kernel_type(&self) -> Expr {
         match &self.kind {
             PremiseKind::Plain(ty) => ty.clone(),
             PremiseKind::Or(branches) => or_type(branches),
-            PremiseKind::Exists { domain, body, .. } => exists_type(domain, body),
+            PremiseKind::Exists {
+                binder,
+                domain,
+                body,
+            } => exists_type(binder, domain, body),
         }
     }
 }
 
-/// The impredicative encoding of `P or Q`: `∀ C : Prop, (P → C) → (Q → C) → C`.
-///
-/// The branches are written in the rule telescope prefix, so they are shifted
-/// under the encoding's own binders exactly as a `Pi` codomain would be.
-pub fn or_type(branches: &[Expr]) -> Expr {
-    Expr::pi(Expr::Sort(0), or_arms(branches, 0))
-}
-
-fn or_arms(branches: &[Expr], index: usize) -> Expr {
-    if index == branches.len() {
-        // `C` is the outermost binder; after `index` arrow binders its de
-        // Bruijn index is `index`.
-        return Expr::var(index);
+/// `A ⊎ B ⊎ …` — a right-leaning nested binary sum over the disjunction branches.
+fn or_type(branches: &[Expr]) -> Expr {
+    match branches {
+        [] => Expr::Sort(0),
+        [only] => only.clone(),
+        [first, rest @ ..] => Expr::sum(first.clone(), or_type(rest)),
     }
-    // `B → C`: the branch is placed under `C` and the earlier arrow binders,
-    // and `C` itself sits outside the arrow binder, so its index inside the
-    // arrow codomain is `index + 1`.
-    let arrow = Expr::pi(
-        crate::term::shift(&branches[index], (index as isize) + 1, 0),
-        Expr::var(index + 1),
-    );
-    Expr::pi(arrow, or_arms(branches, index + 1))
 }
 
-/// The impredicative encoding of `exists x : T, P x`:
-/// `∀ C : Prop, (∀ x : T, P x → C) → C`.
-///
-/// `domain` lives in the telescope prefix; `body` is written in the prefix
-/// extended by the witness binder (so its `Var(0)` is that binder), exactly as
-/// a `Pi` codomain is.
-pub fn exists_type(domain: &Expr, body: &Expr) -> Expr {
-    // Inside `C`: `Prop`. `Pi (x : T) (P x → C)`; the inner arrow introduces a
-    // proof binder, so `C` has index 2 inside it (C, x, proof).
-    let witness = Expr::pi(
-        crate::term::shift(domain, 1, 0),
-        Expr::pi(crate::term::shift(body, 1, 1), Expr::var(2)),
-    );
-    Expr::pi(Expr::Sort(0), Expr::pi(witness, Expr::var(1)))
+/// `Σ (w : A), B` — the existential premise as a dependent pair. `body` is
+/// written under the witness binder, exactly as a `Pi` codomain is.
+fn exists_type(binder: &Name, domain: &Expr, body: &Expr) -> Expr {
+    Expr::sigma(binder.as_ref(), domain.clone(), body.clone())
 }
 
 /// One premise opened into the reasoner's pattern language.
@@ -1278,13 +1257,12 @@ impl RuleDecl {
     /// The kernel telescope: the parameters followed by the **plain**
     /// premises.
     ///
-    /// Disjunctive and existential premises are not kernel arguments: their
-    /// proofs are side conditions of the logical certificate layer, because the
-    /// kernel's context types are prefix-relative and cannot express the
-    /// impredicative encoding those compound proofs would need. Their
-    /// well-formedness is still checked here; only the proof term is not part
-    /// of the rule constant's type. `unless`, guards and applicability are
-    /// outside the kernel for the same reason.
+    /// Disjunctive and existential premises carry a native sum / pair type in
+    /// [`PremiseDecl::kernel_type`], but are not yet kernel arguments of the
+    /// rule constant: their introduction terms are wired in together with the
+    /// certificate layer. Their well-formedness is still checked here; only
+    /// the proof term is not part of the rule constant's type. `unless`,
+    /// guards and applicability are outside the kernel for the same reason.
     pub fn telescope(&self) -> Vec<(Name, Expr)> {
         let mut out = self.params.clone();
         for (i, premise) in self.premises.iter().enumerate() {
@@ -1693,6 +1671,28 @@ fn open_vars(e: &Expr, names: &[Name], depth: usize, in_scope: usize) -> Expr {
             value: Box::new(open_vars(value, names, depth, in_scope)),
             body: Box::new(open_vars(body, names, depth + 1, in_scope)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(open_vars(left, names, depth, in_scope)),
+            right: Box::new(open_vars(right, names, depth, in_scope)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(open_vars(domain, names, depth, in_scope)),
+            body: Box::new(open_vars(body, names, depth + 1, in_scope)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(open_vars(value, names, depth, in_scope))),
+        Expr::Inr(value) => Expr::Inr(Box::new(open_vars(value, names, depth, in_scope))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(open_vars(sum, names, depth, in_scope)),
+            left: Box::new(open_vars(left, names, depth, in_scope)),
+            right: Box::new(open_vars(right, names, depth, in_scope)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(open_vars(first, names, depth, in_scope)),
+            Box::new(open_vars(second, names, depth, in_scope)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(open_vars(pair, names, depth, in_scope))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(open_vars(pair, names, depth, in_scope))),
     }
 }
 
@@ -1721,6 +1721,23 @@ fn mentions_pattern(e: &Expr, binder: &Name) -> bool {
             }
             Expr::Let { value, body, .. } => {
                 mentions_pattern(value, binder) || mentions_pattern(body, binder)
+            }
+            Expr::Sum { left, right } => {
+                mentions_pattern(left, binder) || mentions_pattern(right, binder)
+            }
+            Expr::Sigma { domain, body, .. } => {
+                mentions_pattern(domain, binder) || mentions_pattern(body, binder)
+            }
+            Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+                mentions_pattern(value, binder)
+            }
+            Expr::Case { sum, left, right } => {
+                mentions_pattern(sum, binder)
+                    || mentions_pattern(left, binder)
+                    || mentions_pattern(right, binder)
+            }
+            Expr::Pair(first, second) => {
+                mentions_pattern(first, binder) || mentions_pattern(second, binder)
             }
         },
     }
@@ -1765,6 +1782,28 @@ pub fn substitute_pattern_constants(expression: &Expr, values: &[(Name, Expr)]) 
             value: Box::new(substitute_pattern_constants(value, values)),
             body: Box::new(substitute_pattern_constants(body, values)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(substitute_pattern_constants(left, values)),
+            right: Box::new(substitute_pattern_constants(right, values)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(substitute_pattern_constants(domain, values)),
+            body: Box::new(substitute_pattern_constants(body, values)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(substitute_pattern_constants(value, values))),
+        Expr::Inr(value) => Expr::Inr(Box::new(substitute_pattern_constants(value, values))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(substitute_pattern_constants(sum, values)),
+            left: Box::new(substitute_pattern_constants(left, values)),
+            right: Box::new(substitute_pattern_constants(right, values)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(substitute_pattern_constants(first, values)),
+            Box::new(substitute_pattern_constants(second, values)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(substitute_pattern_constants(pair, values))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(substitute_pattern_constants(pair, values))),
     }
 }
 

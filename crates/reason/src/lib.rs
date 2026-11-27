@@ -1360,6 +1360,23 @@ fn contains_builtin_arithmetic(expression: &Expr) -> bool {
         Expr::Let { value, body, .. } => {
             contains_builtin_arithmetic(value) || contains_builtin_arithmetic(body)
         }
+        Expr::Sum { left, right } => {
+            contains_builtin_arithmetic(left) || contains_builtin_arithmetic(right)
+        }
+        Expr::Sigma { domain, body, .. } => {
+            contains_builtin_arithmetic(domain) || contains_builtin_arithmetic(body)
+        }
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            contains_builtin_arithmetic(value)
+        }
+        Expr::Case { sum, left, right } => {
+            contains_builtin_arithmetic(sum)
+                || contains_builtin_arithmetic(left)
+                || contains_builtin_arithmetic(right)
+        }
+        Expr::Pair(first, second) => {
+            contains_builtin_arithmetic(first) || contains_builtin_arithmetic(second)
+        }
     }
 }
 
@@ -1427,6 +1444,26 @@ fn free_binder_positions(
         Expr::Let { value, body, .. } => {
             free_binder_positions(value, depth, binders, out, axiom)?;
             free_binder_positions(body, depth + 1, binders, out, axiom)?;
+        }
+        Expr::Sum { left, right } => {
+            free_binder_positions(left, depth, binders, out, axiom)?;
+            free_binder_positions(right, depth, binders, out, axiom)?;
+        }
+        Expr::Sigma { domain, body, .. } => {
+            free_binder_positions(domain, depth, binders, out, axiom)?;
+            free_binder_positions(body, depth + 1, binders, out, axiom)?;
+        }
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            free_binder_positions(value, depth, binders, out, axiom)?;
+        }
+        Expr::Case { sum, left, right } => {
+            free_binder_positions(sum, depth, binders, out, axiom)?;
+            free_binder_positions(left, depth, binders, out, axiom)?;
+            free_binder_positions(right, depth, binders, out, axiom)?;
+        }
+        Expr::Pair(first, second) => {
+            free_binder_positions(first, depth, binders, out, axiom)?;
+            free_binder_positions(second, depth, binders, out, axiom)?;
         }
     }
     Ok(())
@@ -5584,6 +5621,26 @@ fn open_names(expression: &Expr) -> BTreeSet<Name> {
                 go(value, names);
                 go(body, names);
             }
+            Expr::Sum { left, right } => {
+                go(left, names);
+                go(right, names);
+            }
+            Expr::Sigma { domain, body, .. } => {
+                go(domain, names);
+                go(body, names);
+            }
+            Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+                go(value, names);
+            }
+            Expr::Case { sum, left, right } => {
+                go(sum, names);
+                go(left, names);
+                go(right, names);
+            }
+            Expr::Pair(first, second) => {
+                go(first, names);
+                go(second, names);
+            }
         }
     }
     let mut names = BTreeSet::new();
@@ -5630,6 +5687,28 @@ fn close_pattern(p: &Expr, binding: &[(Name, Expr)]) -> Expr {
             value: Box::new(close_pattern(value, binding)),
             body: Box::new(close_pattern(body, binding)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(close_pattern(left, binding)),
+            right: Box::new(close_pattern(right, binding)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(close_pattern(domain, binding)),
+            body: Box::new(close_pattern(body, binding)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(close_pattern(value, binding))),
+        Expr::Inr(value) => Expr::Inr(Box::new(close_pattern(value, binding))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(close_pattern(sum, binding)),
+            left: Box::new(close_pattern(left, binding)),
+            right: Box::new(close_pattern(right, binding)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(close_pattern(first, binding)),
+            Box::new(close_pattern(second, binding)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(close_pattern(pair, binding))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(close_pattern(pair, binding))),
     }
 }
 
@@ -6003,6 +6082,15 @@ fn has_open_pattern(expression: &Expr) -> bool {
         } => has_open_pattern(domain) || has_open_pattern(codomain),
         Expr::Lam { domain, body, .. } => has_open_pattern(domain) || has_open_pattern(body),
         Expr::Let { value, body, .. } => has_open_pattern(value) || has_open_pattern(body),
+        Expr::Sum { left, right } => has_open_pattern(left) || has_open_pattern(right),
+        Expr::Sigma { domain, body, .. } => has_open_pattern(domain) || has_open_pattern(body),
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            has_open_pattern(value)
+        }
+        Expr::Case { sum, left, right } => {
+            has_open_pattern(sum) || has_open_pattern(left) || has_open_pattern(right)
+        }
+        Expr::Pair(first, second) => has_open_pattern(first) || has_open_pattern(second),
         Expr::Sort(_) | Expr::Var(_) | Expr::Num(_) | Expr::Date(_) => false,
     }
 }

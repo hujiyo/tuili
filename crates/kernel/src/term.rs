@@ -58,6 +58,35 @@ pub enum Expr {
         value: Box<Expr>,
         body: Box<Expr>,
     },
+    /// `Sum A B` — disjoint union. Introduced by [`Expr::Inl`] and
+    /// [`Expr::Inr`], eliminated by [`Expr::Case`].
+    Sum { left: Box<Expr>, right: Box<Expr> },
+    /// `Sigma (x : A) B` — dependent pair type. Introduced by [`Expr::Pair`],
+    /// eliminated by [`Expr::Fst`] and [`Expr::Snd`]. `name = None` is an
+    /// anonymous pair, which is what `A × B` elaborates to.
+    Sigma {
+        name: Option<Name>,
+        domain: Box<Expr>,
+        body: Box<Expr>,
+    },
+    /// `inl a` — left injection into a [`Expr::Sum`].
+    Inl(Box<Expr>),
+    /// `inr b` — right injection into a [`Expr::Sum`].
+    Inr(Box<Expr>),
+    /// `case s of inl x => l x | inr y => r y`; `left` and `right` are the
+    /// two branch lambdas. A `case` over `inl a` reduces to `l a`, one over
+    /// `inr b` to `r b`.
+    Case {
+        sum: Box<Expr>,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// `(a, b)` — dependent pair of type [`Expr::Sigma`].
+    Pair(Box<Expr>, Box<Expr>),
+    /// `fst p` — the first component of a [`Expr::Pair`].
+    Fst(Box<Expr>),
+    /// `snd p` — the second component of a [`Expr::Pair`].
+    Snd(Box<Expr>),
 }
 
 impl Expr {
@@ -102,6 +131,49 @@ impl Expr {
             domain: Box::new(domain),
             body: Box::new(body),
         }
+    }
+    /// `Sum A B`.
+    pub fn sum(left: Expr, right: Expr) -> Expr {
+        Expr::Sum {
+            left: Box::new(left),
+            right: Box::new(right),
+        }
+    }
+    /// `Sigma (x : A) B`.
+    pub fn sigma(n: impl AsRef<str>, domain: Expr, body: Expr) -> Expr {
+        Expr::Sigma {
+            name: Some(name(n)),
+            domain: Box::new(domain),
+            body: Box::new(body),
+        }
+    }
+    /// `inl a`.
+    pub fn inl(value: Expr) -> Expr {
+        Expr::Inl(Box::new(value))
+    }
+    /// `inr b`.
+    pub fn inr(value: Expr) -> Expr {
+        Expr::Inr(Box::new(value))
+    }
+    /// `case s of l | r`, where `l` and `r` are branch lambdas.
+    pub fn case(sum: Expr, left: Expr, right: Expr) -> Expr {
+        Expr::Case {
+            sum: Box::new(sum),
+            left: Box::new(left),
+            right: Box::new(right),
+        }
+    }
+    /// `(a, b)`.
+    pub fn pair(first: Expr, second: Expr) -> Expr {
+        Expr::Pair(Box::new(first), Box::new(second))
+    }
+    /// `fst p`.
+    pub fn fst(pair: Expr) -> Expr {
+        Expr::Fst(Box::new(pair))
+    }
+    /// `snd p`.
+    pub fn snd(pair: Expr) -> Expr {
+        Expr::Snd(Box::new(pair))
     }
 
     /// The head constant of an atom such as `侵害 张三 建房`, if any.
@@ -152,6 +224,28 @@ pub fn shift(e: &Expr, d: isize, cutoff: usize) -> Expr {
             value: Box::new(shift(value, d, cutoff)),
             body: Box::new(shift(body, d, cutoff + 1)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(shift(left, d, cutoff)),
+            right: Box::new(shift(right, d, cutoff)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(shift(domain, d, cutoff)),
+            body: Box::new(shift(body, d, cutoff + 1)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(shift(value, d, cutoff))),
+        Expr::Inr(value) => Expr::Inr(Box::new(shift(value, d, cutoff))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(shift(sum, d, cutoff)),
+            left: Box::new(shift(left, d, cutoff)),
+            right: Box::new(shift(right, d, cutoff)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(shift(first, d, cutoff)),
+            Box::new(shift(second, d, cutoff)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(shift(pair, d, cutoff))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(shift(pair, d, cutoff))),
     }
 }
 
@@ -194,6 +288,27 @@ pub fn subst(e: &Expr, j: usize, s: &Expr) -> Expr {
             value: Box::new(subst(value, j, s)),
             body: Box::new(subst(body, j + 1, &shift(s, 1, 0))),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(subst(left, j, s)),
+            right: Box::new(subst(right, j, s)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(subst(domain, j, s)),
+            body: Box::new(subst(body, j + 1, &shift(s, 1, 0))),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(subst(value, j, s))),
+        Expr::Inr(value) => Expr::Inr(Box::new(subst(value, j, s))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(subst(sum, j, s)),
+            left: Box::new(subst(left, j, s)),
+            right: Box::new(subst(right, j, s)),
+        },
+        Expr::Pair(first, second) => {
+            Expr::Pair(Box::new(subst(first, j, s)), Box::new(subst(second, j, s)))
+        }
+        Expr::Fst(pair) => Expr::Fst(Box::new(subst(pair, j, s))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(subst(pair, j, s))),
     }
 }
 
@@ -253,6 +368,26 @@ pub fn free_vars(e: &Expr, depth: usize) -> Vec<usize> {
             Expr::Let { value, body, .. } => {
                 go(value, depth, out);
                 go(body, depth + 1, out);
+            }
+            Expr::Sum { left, right } => {
+                go(left, depth, out);
+                go(right, depth, out);
+            }
+            Expr::Sigma { domain, body, .. } => {
+                go(domain, depth, out);
+                go(body, depth + 1, out);
+            }
+            Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+                go(value, depth, out)
+            }
+            Expr::Case { sum, left, right } => {
+                go(sum, depth, out);
+                go(left, depth, out);
+                go(right, depth, out);
+            }
+            Expr::Pair(first, second) => {
+                go(first, depth, out);
+                go(second, depth, out);
             }
         }
     }

@@ -4682,6 +4682,18 @@ pub(crate) fn mentioned_premise_binder(
             .or_else(|| mentioned_premise_binder(arg, premise_binders)),
         Expr::Let { value, body, .. } => mentioned_premise_binder(value, premise_binders)
             .or_else(|| mentioned_premise_binder(body, premise_binders)),
+        Expr::Sum { left, right } => mentioned_premise_binder(left, premise_binders)
+            .or_else(|| mentioned_premise_binder(right, premise_binders)),
+        Expr::Sigma { domain, body, .. } => mentioned_premise_binder(domain, premise_binders)
+            .or_else(|| mentioned_premise_binder(body, premise_binders)),
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            mentioned_premise_binder(value, premise_binders)
+        }
+        Expr::Case { sum, left, right } => mentioned_premise_binder(sum, premise_binders)
+            .or_else(|| mentioned_premise_binder(left, premise_binders))
+            .or_else(|| mentioned_premise_binder(right, premise_binders)),
+        Expr::Pair(first, second) => mentioned_premise_binder(first, premise_binders)
+            .or_else(|| mentioned_premise_binder(second, premise_binders)),
     }
 }
 
@@ -4912,6 +4924,28 @@ fn close_pattern(pattern: &Expr, binding: &BTreeMap<&str, Expr>) -> Expr {
             value: Box::new(close_pattern(value, binding)),
             body: Box::new(close_pattern(body, binding)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(close_pattern(left, binding)),
+            right: Box::new(close_pattern(right, binding)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(close_pattern(domain, binding)),
+            body: Box::new(close_pattern(body, binding)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(close_pattern(value, binding))),
+        Expr::Inr(value) => Expr::Inr(Box::new(close_pattern(value, binding))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(close_pattern(sum, binding)),
+            left: Box::new(close_pattern(left, binding)),
+            right: Box::new(close_pattern(right, binding)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(close_pattern(first, binding)),
+            Box::new(close_pattern(second, binding)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(close_pattern(pair, binding))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(close_pattern(pair, binding))),
     }
 }
 

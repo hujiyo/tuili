@@ -132,6 +132,83 @@ fn go(e: &Expr, prec: u8, out: &mut String, names: &mut Vec<String>) {
                 out.push(')');
             }
         }
+        Expr::Sum { left, right } => {
+            if prec > 1 {
+                out.push('(');
+            }
+            go(left, 2, out, names);
+            out.push_str(" ⊎ ");
+            go(right, 2, out, names);
+            if prec > 1 {
+                out.push(')');
+            }
+        }
+        Expr::Sigma { name, domain, body } => {
+            if name.is_none() && !mentions_var0(body) {
+                if prec > 1 {
+                    out.push('(');
+                }
+                go(domain, 2, out, names);
+                out.push_str(" × ");
+                go(body, 1, out, names);
+                if prec > 1 {
+                    out.push(')');
+                }
+            } else {
+                let n = label(name, names.len());
+                if prec > 0 {
+                    out.push('(');
+                }
+                out.push_str("Σ (");
+                out.push_str(&n);
+                out.push_str(" : ");
+                go(domain, 0, out, names);
+                out.push_str("), ");
+                names.push(n);
+                go(body, 0, out, names);
+                names.pop();
+                if prec > 0 {
+                    out.push(')');
+                }
+            }
+        }
+        Expr::Inl(value) => {
+            out.push_str("inl ");
+            go(value, 2, out, names);
+        }
+        Expr::Inr(value) => {
+            out.push_str("inr ");
+            go(value, 2, out, names);
+        }
+        Expr::Case { sum, left, right } => {
+            if prec > 0 {
+                out.push('(');
+            }
+            out.push_str("case ");
+            go(sum, 2, out, names);
+            out.push_str(" of ");
+            go(left, 0, out, names);
+            out.push_str(" | ");
+            go(right, 0, out, names);
+            if prec > 0 {
+                out.push(')');
+            }
+        }
+        Expr::Pair(first, second) => {
+            out.push('(');
+            go(first, 0, out, names);
+            out.push_str(", ");
+            go(second, 0, out, names);
+            out.push(')');
+        }
+        Expr::Fst(pair) => {
+            out.push_str("fst ");
+            go(pair, 2, out, names);
+        }
+        Expr::Snd(pair) => {
+            out.push_str("snd ");
+            go(pair, 2, out, names);
+        }
     }
 }
 
@@ -155,6 +232,13 @@ pub fn size(e: &Expr) -> usize {
         Expr::Lam { domain, body, .. } => 1 + size(domain) + size(body),
         Expr::App { func, arg } => 1 + size(func) + size(arg),
         Expr::Let { value, body, .. } => 1 + size(value) + size(body),
+        Expr::Sum { left, right } => 1 + size(left) + size(right),
+        Expr::Sigma { domain, body, .. } => 1 + size(domain) + size(body),
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            1 + size(value)
+        }
+        Expr::Case { sum, left, right } => 1 + size(sum) + size(left) + size(right),
+        Expr::Pair(first, second) => 1 + size(first) + size(second),
     }
 }
 

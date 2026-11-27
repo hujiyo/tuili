@@ -52,6 +52,34 @@ pub fn whnf(env: &Env, e: &Expr) -> Result<Expr> {
                 }
             }
             Expr::Let { value, body, .. } => e = instantiate(&body, &value),
+            Expr::Case { sum, left, right } => {
+                let s = whnf(env, &sum)?;
+                match s {
+                    Expr::Inl(a) => e = Expr::app(left.as_ref().clone(), *a),
+                    Expr::Inr(b) => e = Expr::app(right.as_ref().clone(), *b),
+                    neutral => {
+                        return Ok(Expr::Case {
+                            sum: Box::new(neutral),
+                            left,
+                            right,
+                        })
+                    }
+                }
+            }
+            Expr::Fst(pair) => {
+                let p = whnf(env, &pair)?;
+                match p {
+                    Expr::Pair(a, _) => e = *a,
+                    neutral => return Ok(Expr::Fst(Box::new(neutral))),
+                }
+            }
+            Expr::Snd(pair) => {
+                let p = whnf(env, &pair)?;
+                match p {
+                    Expr::Pair(_, b) => e = *b,
+                    neutral => return Ok(Expr::Snd(Box::new(neutral))),
+                }
+            }
             Expr::Const(_) => match unfold(env, &e)? {
                 Some(u) => e = u,
                 None => return Ok(e),
@@ -107,6 +135,32 @@ pub fn normalize(env: &Env, ctx: &Ctx, e: &Expr) -> Result<Expr> {
                 name,
             }
         }
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(normalize(env, ctx, &left)?),
+            right: Box::new(normalize(env, ctx, &right)?),
+        },
+        Expr::Sigma { name, domain, body } => {
+            let mut inner = ctx.clone();
+            inner.push(name.clone(), domain.as_ref().clone());
+            Expr::Sigma {
+                name,
+                domain: Box::new(normalize(env, ctx, &domain)?),
+                body: Box::new(normalize(env, &inner, &body)?),
+            }
+        }
+        Expr::Inl(value) => Expr::Inl(Box::new(normalize(env, ctx, &value)?)),
+        Expr::Inr(value) => Expr::Inr(Box::new(normalize(env, ctx, &value)?)),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(normalize(env, ctx, &sum)?),
+            left: Box::new(normalize(env, ctx, &left)?),
+            right: Box::new(normalize(env, ctx, &right)?),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(normalize(env, ctx, &first)?),
+            Box::new(normalize(env, ctx, &second)?),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(normalize(env, ctx, &pair)?)),
+        Expr::Snd(pair) => Expr::Snd(Box::new(normalize(env, ctx, &pair)?)),
         other => other,
     })
 }
@@ -149,6 +203,28 @@ pub fn evaluate_arithmetic(env: &Env, e: &Expr) -> Result<Expr> {
             value: Box::new(evaluate_arithmetic(env, value)?),
             body: Box::new(evaluate_arithmetic(env, body)?),
         }),
+        Expr::Sum { left, right } => Ok(Expr::Sum {
+            left: Box::new(evaluate_arithmetic(env, left)?),
+            right: Box::new(evaluate_arithmetic(env, right)?),
+        }),
+        Expr::Sigma { name, domain, body } => Ok(Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(evaluate_arithmetic(env, domain)?),
+            body: Box::new(evaluate_arithmetic(env, body)?),
+        }),
+        Expr::Inl(value) => Ok(Expr::Inl(Box::new(evaluate_arithmetic(env, value)?))),
+        Expr::Inr(value) => Ok(Expr::Inr(Box::new(evaluate_arithmetic(env, value)?))),
+        Expr::Case { sum, left, right } => Ok(Expr::Case {
+            sum: Box::new(evaluate_arithmetic(env, sum)?),
+            left: Box::new(evaluate_arithmetic(env, left)?),
+            right: Box::new(evaluate_arithmetic(env, right)?),
+        }),
+        Expr::Pair(first, second) => Ok(Expr::Pair(
+            Box::new(evaluate_arithmetic(env, first)?),
+            Box::new(evaluate_arithmetic(env, second)?),
+        )),
+        Expr::Fst(pair) => Ok(Expr::Fst(Box::new(evaluate_arithmetic(env, pair)?))),
+        Expr::Snd(pair) => Ok(Expr::Snd(Box::new(evaluate_arithmetic(env, pair)?))),
         Expr::App { .. } => {
             let (head, args) = spine(e);
             let evaluated_head = evaluate_arithmetic(env, head)?;
