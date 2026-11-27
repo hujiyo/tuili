@@ -5,11 +5,10 @@
 //! checked by a second process that only loads the theory and runs
 //! `:verify-cert`. The assertions pin exit codes and stable substrings, not
 //! whole-output snapshots.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use std_deduce_cert::{
     ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind, ApplicabilityVerdict,
@@ -23,56 +22,18 @@ const PROVED: i32 = 0;
 const GAP_OR_CONFLICT: i32 = 1;
 const ERROR: i32 = 2;
 
-fn repo_root() -> PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// Run the CLI from the repository root: the default environment resolves
 /// `lawpacks/` relative to the working directory.
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(commands)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    common::run_in(&common::repo_root(), &commands)
 }
 
-/// A temporary file removed when the test ends (including on panic).
-struct TempFile {
-    path: PathBuf,
-}
-
-impl TempFile {
-    fn new(tag: &str, suffix: &str, contents: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-fact-identity-{}-{tag}-{n}.{suffix}",
-            std::process::id()
-        ));
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempFile { path }
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempFile = common::TempFile;
 
 fn session(theory: &TempFile, commands: &[&str]) -> Output {
     let mut all = vec![format!(":load {}", theory.path.display())];
     all.extend(commands.iter().map(|command| command.to_string()));
     run(all)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// Assert the exit code and that stdout contains every needle.

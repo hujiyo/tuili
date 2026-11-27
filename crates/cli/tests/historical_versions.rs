@@ -18,11 +18,12 @@
 //!
 //! The system never selects the newer or the older version and never compares
 //! their severity: that is a legal judgement, declared by the priority edge.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use std_deduce_lawpack::{build_lock, LOCK_FILE};
 
@@ -32,7 +33,7 @@ const PROVED: i32 = 0;
 const GAP_OR_CONFLICT: i32 = 1;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn example(name: &str) -> String {
@@ -44,12 +45,9 @@ fn example(name: &str) -> String {
 /// Run the CLI from the repository root without the default pack environment,
 /// so the output contains only what the example itself declares.
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .arg("--no-default-packs")
-        .args(commands)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    let mut all = vec!["--no-default-packs".to_string()];
+    all.extend(commands.iter().cloned());
+    common::run_in(&common::repo_root(), &all)
 }
 
 fn session(name: &str, commands: &[&str]) -> Output {
@@ -58,66 +56,23 @@ fn session(name: &str, commands: &[&str]) -> Output {
     run(all)
 }
 
-/// A theory file outside the repository, removed when the test ends.
-struct TempTheory {
-    path: PathBuf,
-}
-
-impl TempTheory {
-    fn new(tag: &str, source: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-{}-{tag}-{n}.std",
-            std::process::id()
-        ));
-        fs::write(&path, source)
-            .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        TempTheory { path }
-    }
-}
-
-impl Drop for TempTheory {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempTheory = common::TempFile;
 
 /// A temporary `lawpacks` registry, used by the one test that needs a pack whose
 /// theory files split one revision group.
 struct TempRegistry {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempRegistry {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-historical-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempRegistry { path }
-    }
-
-    fn root(&self) -> &Path {
-        &self.path
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn lawpacks(&self) -> PathBuf {
         self.path.join("lawpacks")
-    }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
     }
 
     fn write_pack(&self, name: &str, manifest: &str, files: &[(&str, &str)]) {
@@ -137,7 +92,6 @@ impl TempRegistry {
         }
     }
 
-    /// Hash every pack and write `<root>/lawpacks/std.lock`; panic on errors.
     fn lock(&self) {
         let root = self.lawpacks();
         let lockfile = build_lock(&root).unwrap_or_else(|errors| {
@@ -156,9 +110,10 @@ impl TempRegistry {
     }
 }
 
-impl Drop for TempRegistry {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempRegistry {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 
@@ -180,14 +135,6 @@ fn manifest(name: &str, namespace: Option<&str>, files: &[(&str, &str)]) -> Stri
         }
     }
     text
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn check(output: &Output, expected: i32, needles: &[&str]) {
@@ -374,7 +321,7 @@ fn a_nested_gap_names_the_historical_versions() {
             "pred 应适用 : 法条 → 人 → Prop\nunique 应适用 1\n"
         ),
     );
-    let theory = TempTheory::new("nested", &src);
+    let theory = TempTheory::std("nested", &src);
     let output = run(vec![
         theory.path.display().to_string(),
         ":gap 处罚 甲".to_owned(),
@@ -480,18 +427,12 @@ fn the_priority_certificate_records_and_verifies_the_edge() {
     );
 
     // Verify the exported certificate in a second process.
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "std-deduce-cli-{}-historical-cert-{n}.json",
-        std::process::id()
-    ));
-    fs::write(&path, &out[json_start..]).expect("write the certificate");
+    let certificate = common::TempFile::json("historical-cert", &out[json_start..]);
+    let path = certificate.path.clone();
     let verify = run(vec![
         format!(":load {}", example("历史版本-从旧兼从轻.std")),
         format!(":verify-cert {} {goal}", path.display()),
     ]);
-    let _ = fs::remove_file(&path);
     check(
         &verify,
         PROVED,
@@ -515,7 +456,7 @@ fn the_loader_refuses_invalid_revision_groups() {
     let (first, _) = src
         .split_once("rule 新版规则 :")
         .expect("the fixture has two rules");
-    let lone = TempTheory::new("lone", first);
+    let lone = TempTheory::std("lone", first);
     let output = run(vec![lone.path.display().to_string()]);
     check_stderr(
         &output,
@@ -528,7 +469,7 @@ fn the_loader_refuses_invalid_revision_groups() {
 
     // Two versions of one group may not reuse a rule name. The ledger refuses
     // the duplicate name at the clause that wrote the group.
-    let same_name = TempTheory::new(
+    let same_name = TempTheory::std(
         "same-name",
         &two_versions("旧版规则", "旧版规则", "1999-01-01", "2021-01-01"),
     );
@@ -544,7 +485,7 @@ fn the_loader_refuses_invalid_revision_groups() {
 
     // Every version must declare an effective range. The environment-wide check
     // names the version that lacks one.
-    let no_range = TempTheory::new(
+    let no_range = TempTheory::std(
         "no-range",
         &two_versions("旧版规则", "新版规则", "1999-01-01", ""),
     );
@@ -559,7 +500,7 @@ fn the_loader_refuses_invalid_revision_groups() {
     );
 
     // The group identifier shares the declaration name space.
-    let clash = TempTheory::new(
+    let clash = TempTheory::std(
         "clash",
         &two_versions("旧版规则", "新版规则", "1999-01-01", "2021-01-01")
             .replace("revision 第二十条", "revision 行为"),
@@ -581,7 +522,7 @@ fn the_loader_refuses_invalid_revision_groups() {
 #[test]
 fn two_case_files_cannot_complete_each_others_group() {
     for name in ["case-a.std", "case-b.std"] {
-        let file = TempTheory::new(
+        let file = TempTheory::std(
             name,
             "sort 人\n\
              pred 行为 : 人 → Prop\n\

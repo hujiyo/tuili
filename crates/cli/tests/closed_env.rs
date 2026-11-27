@@ -3,12 +3,12 @@
 //! Every case runs the CLI from the repository root, so the fixed `lawpacks/`
 //! registry supplies `cn.constitution`. Temporary case files live in their own
 //! directory outside the repository and are removed when the test ends.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use std_deduce_cert::{Certificate, ObligationKind};
 
@@ -21,7 +21,7 @@ const ERROR: i32 = 2;
 const CASE_RULE: &str = "省人大法工委解释";
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn example(name: &str) -> String {
@@ -35,47 +35,16 @@ fn sun_zhigang() -> String {
 }
 
 fn run(args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(&common::repo_root(), args)
 }
 
 fn run_in(current_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    common::run_in(current_dir, &args)
 }
 
 fn run_with_stdin(args: &[String], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"));
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(input.as_bytes())
-        .expect("write REPL input");
-    child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("failed to wait for the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_repl_in_with(&common::repo_root(), args, input)
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -126,36 +95,7 @@ fn certificate_json(output: &Output) -> String {
     text[start..].trim_end().to_owned()
 }
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-closed-env-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.path.join(name);
-        fs::write(&path, contents)
-            .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+type TempDir = common::TempDir;
 
 // ---------------------------------------------------------------------------
 // The closed environment refuses case declarations

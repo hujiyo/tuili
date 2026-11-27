@@ -1,10 +1,10 @@
 //! End-to-end tests for explicit namespaces: module loading, cross-module
 //! references, `:inspect` suffixes, and `:why` over qualified names.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const MODULE_A: &str = r#"
 namespace a
@@ -47,52 +47,14 @@ rule 案件规则 :
   source text "案件" locator "二"
 "#;
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-namespace-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).unwrap_or_else(|e| panic!("create {}: {e}", path.display()));
-        TempDir { path }
-    }
-
-    fn write(&self, name: &str, source: &str) -> PathBuf {
-        let path = self.path.join(name);
-        fs::write(&path, source).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+type TempDir = common::TempDir;
 
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .args(commands)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    common::run(&commands)
 }
 
 fn load(path: &Path) -> String {
     format!(":load {}", path.display())
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn line_with<'a>(out: &'a str, needle: &str) -> &'a str {

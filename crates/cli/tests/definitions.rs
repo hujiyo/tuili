@@ -7,63 +7,35 @@
 //! name expands to, a changed body changes the derivation, recursion and
 //! unbound names are refused at load, and the certificate layers still check
 //! a derivation whose premises use a definition.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const GAP: i32 = 1;
 const COMMAND_ERROR: i32 = 2;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn run(arguments: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(arguments)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn next_suffix() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    common::run_in(&common::repo_root(), &arguments)
 }
 
 /// A theory file outside the repository, removed when the test ends.
 struct TempTheory {
-    path: PathBuf,
+    inner: common::TempFile,
 }
 
 impl TempTheory {
     fn new(tag: &str, source: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-definitions-{}-{tag}-{}.std",
-            std::process::id(),
-            next_suffix()
-        ));
-        fs::write(&path, source).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempTheory { path }
+        Self {
+            inner: common::TempFile::std(tag, source),
+        }
     }
 
     fn path_str(&self) -> String {
         self.path.display().to_string()
     }
 
-    /// Run the CLI on this theory alone: the default legal environment must
-    /// not add rules that could explain a derivation instead of the definition.
     fn session(&self, commands: &[&str]) -> Output {
         let mut all = vec![
             "--no-default-packs".to_string(),
@@ -74,9 +46,10 @@ impl TempTheory {
     }
 }
 
-impl Drop for TempTheory {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+impl std::ops::Deref for TempTheory {
+    type Target = common::TempFile;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 
@@ -487,18 +460,14 @@ fn certificates_over_definitions_pass_both_layers_and_tampering_still_fails() {
 
 /// A JSON file removed when the test ends.
 struct TempJson {
-    path: PathBuf,
+    inner: common::TempFile,
 }
 
 impl TempJson {
     fn new(tag: &str, contents: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-definitions-{}-{tag}-{}.json",
-            std::process::id(),
-            next_suffix()
-        ));
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempJson { path }
+        Self {
+            inner: common::TempFile::json(tag, contents),
+        }
     }
 
     fn path_str(&self) -> String {
@@ -506,11 +475,13 @@ impl TempJson {
     }
 }
 
-impl Drop for TempJson {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+impl std::ops::Deref for TempJson {
+    type Target = common::TempFile;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
+
 /// A rule whose premise is written through a `def` must match a fact written
 /// with the underlying predicate. The end-to-end contract is the one the
 /// reasoner fixes: `:why` proves it, `:gap` agrees that it is provable, and a

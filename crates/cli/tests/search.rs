@@ -3,11 +3,12 @@
 //! Corups searches run against the repository's fixed `law/corpus`, and the
 //! filter and escaping cases build their own corpora under temporary roots. The
 //! assertions pin the command's documented output shape and exit codes.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const NO_MATCH: i32 = 1;
@@ -18,7 +19,7 @@ const ARTICLE_39_HASH: &str =
     "sha256:9aae70936e97a9f380fd0c74e8318c404b0612aaa33b358df83b5ee404a7cf7e";
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn import_example() -> PathBuf {
@@ -26,26 +27,13 @@ fn import_example() -> PathBuf {
 }
 
 fn run_in(dir: &Path, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        // Search never loads the lazy default environment; disabling it keeps
-        // the assertions independent of the profile's extra packs.
-        .arg("--no-default-packs")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    let mut all = vec!["--no-default-packs".to_string()];
+    all.extend(args.iter().cloned());
+    common::run_in(dir, &all)
 }
 
 fn run(args: &[String]) -> Output {
-    run_in(&repo_root(), args)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_in(&common::repo_root(), args)
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -849,33 +837,20 @@ rule cn.community.住宅安全规则 :
 }
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-search-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn corpus(&self, relative: &str, text: &str) -> PathBuf {
         self.write(relative, text)
     }
 
-    /// Write a minimal community pack whose single theory file is `theory`.
-    /// The pack name, namespace and law id are all `law`, and its manifest
-    /// links `law/corpus_version`.
     fn community_pack(&self, law: &str, corpus_version: &str, theory: &str) {
         self.write(
             &format!("lawpacks/{law}/lawpack.toml"),
@@ -897,20 +872,11 @@ kind = "theory"
         );
         self.write(&format!("lawpacks/{law}/community.std"), theory);
     }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
-    }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }

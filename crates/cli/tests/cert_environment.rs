@@ -5,11 +5,12 @@
 //! its current directory. No test depends on the repository's `lawpacks`
 //! directory, the working directory the test runner was started from, or the
 //! network.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use std_deduce_cert::{Certificate, EnvironmentIdentity, ExplicitText, TrustLevel};
 use std_deduce_lawpack::corpus::hash_file;
@@ -95,30 +96,14 @@ fn commands(theory: &str, goal: &str) -> Vec<String> {
 }
 
 struct TempRoot {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempRoot {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cert-environment-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempRoot { path }
-    }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
+        Self {
+            inner: common::TempDir::new(tag),
         }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
     }
 
     fn corpus_relative(&self) -> String {
@@ -133,8 +118,6 @@ impl TempRoot {
         self.path.join(format!("lawpacks/{PACK}/theory.std"))
     }
 
-    /// Install one official pack with a profile and a linked corpus, write the
-    /// case file, and build the lock. The corpus is outside the lock.
     fn install_pack(&self, version: &str) {
         self.write(
             &format!("lawpacks/{PACK}/lawpack.toml"),
@@ -168,8 +151,6 @@ impl TempRoot {
         self.write_whitelist();
     }
 
-    /// List every locked official pack in `official.toml`, using the hash the
-    /// lock recorded, so the registry's `official` claim can be verified.
     fn write_whitelist(&self) {
         let root = self.path.join("lawpacks");
         let lockfile = Lockfile::read(&root.join(LOCK_FILE)).expect("the lock exists");
@@ -198,14 +179,12 @@ impl TempRoot {
         self.run(&arguments)
     }
 
-    /// Generate a certificate and require success.
     fn generate(&self, options: &[&str], theory: &str, goal: &str) -> Certificate {
         let generated = self.session(options, &commands(theory, goal));
         assert_exit(&generated, PROVED);
         certificate_json(&generated)
     }
 
-    /// Write a certificate and verify it in a fresh process.
     fn verify(
         &self,
         options: &[&str],
@@ -222,18 +201,11 @@ impl TempRoot {
     }
 }
 
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempRoot {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn assert_exit(output: &Output, expected: i32) {

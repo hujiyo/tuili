@@ -2,11 +2,12 @@
 //!
 //! Every case builds its own temporary directory tree, so the tests do not
 //! depend on whether the repository has a `lawpacks` directory.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::process::Output;
 
 use std_deduce_kernel::env::escape_control;
 use std_deduce_lawpack::{build_lock, Lockfile, LOCK_FILE, OFFICIAL_FILE};
@@ -90,22 +91,12 @@ fn run(command: &str) -> Output {
 }
 
 fn run_in(current_dir: Option<&Path>, command: &str) -> Output {
-    let mut process = Command::new(env!("CARGO_BIN_EXE_std-deduce"));
+    let mut process = common::command();
     process.arg(command);
     if let Some(dir) = current_dir {
         process.current_dir(dir);
     }
-    process
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::finish(&mut process)
 }
 
 /// Render a path exactly as the CLI's output escaping does.
@@ -1175,24 +1166,14 @@ fn lock_keeps_an_existing_lock_when_a_pack_cannot_be_hashed() {
 }
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-packs-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn pack(&self, name: &str, manifest: &str) {
@@ -1213,7 +1194,6 @@ impl TempDir {
             .unwrap_or_else(|error| panic!("create {}: {error}", dir.display()));
     }
 
-    /// Hash every pack and write `<root>/std.lock`.
     fn lock(&self) {
         let lockfile = build_lock(&self.path).unwrap_or_else(|errors| {
             panic!(
@@ -1230,7 +1210,6 @@ impl TempDir {
             .unwrap_or_else(|error| panic!("write lock: {error}"));
     }
 
-    /// Write an `official.toml` that lists every locked pack.
     fn whitelist(&self) {
         let lockfile = Lockfile::read(&self.path.join(LOCK_FILE)).expect("the lock exists");
         let mut text = String::new();
@@ -1253,9 +1232,10 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 

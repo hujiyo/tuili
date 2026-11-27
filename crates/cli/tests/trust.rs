@@ -6,11 +6,12 @@
 //! the tests do not depend on the repository's registry. The one exception is
 //! the positive certificate case, which exercises the repository's official
 //! `cn.constitution` registry from the repository root.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use std_deduce_lawpack::{build_lock, Lockfile, LOCK_FILE, OFFICIAL_FILE};
 
@@ -24,7 +25,7 @@ const CASE: &str = "case.std";
 const GOAL: &str = "test.law.受处罚 张三";
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn theory(namespace: &str) -> String {
@@ -75,42 +76,24 @@ fn manifest(name: &str, trust: &str) -> String {
 }
 
 struct TempRoot {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempRoot {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-trust-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempRoot { path }
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn lawpacks(&self) -> PathBuf {
         self.path.join("lawpacks")
     }
 
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
-    }
-
-    /// Install one pack with a theory file.
     fn install(&self, name: &str, trust: &str) -> PathBuf {
         self.install_theory(name, trust, &theory(name))
     }
 
-    /// Install one pack with an explicit theory source.
     fn install_theory(&self, name: &str, trust: &str, source: &str) -> PathBuf {
         let dir = self.lawpacks().join(name);
         fs::create_dir_all(&dir)
@@ -122,7 +105,6 @@ impl TempRoot {
         dir
     }
 
-    /// Hash every pack and write `<root>/lawpacks/std.lock`.
     fn lock(&self) {
         let root = self.lawpacks();
         let lockfile = build_lock(&root).unwrap_or_else(|errors| {
@@ -144,7 +126,6 @@ impl TempRoot {
         Lockfile::read(&self.lawpacks().join(LOCK_FILE)).expect("the lock exists")
     }
 
-    /// The hash and version the lock records for `name`.
     fn locked(&self, name: &str) -> (String, String) {
         let lockfile = self.lockfile();
         let entry = lockfile
@@ -155,7 +136,6 @@ impl TempRoot {
         (entry.hash.clone(), entry.version.clone())
     }
 
-    /// Write an `official.toml` from explicit `(name, version, hash)` entries.
     fn whitelist(&self, entries: &[(&str, &str, &str)]) {
         let mut text = String::new();
         for (name, version, hash) in entries {
@@ -166,7 +146,6 @@ impl TempRoot {
         self.write(&format!("lawpacks/{OFFICIAL_FILE}"), &text);
     }
 
-    /// List every locked pack in `official.toml`.
     fn whitelist_all(&self) {
         let lockfile = self.lockfile();
         let mut text = String::new();
@@ -195,26 +174,15 @@ impl TempRoot {
     }
 }
 
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempRoot {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 
 fn run_in(current_dir: &Path, arguments: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(arguments)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_in(current_dir, arguments)
 }
 
 fn assert_exit(output: &Output, expected: i32) {

@@ -5,11 +5,12 @@
 //! rejection test isolates the one field it changes. Assertions pin the exit
 //! code, the JSON path in the diagnostic and one short message, not a whole
 //! output snapshot.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use serde_json::{json, Value};
 
@@ -25,10 +26,7 @@ const COMMAND_ERROR: i32 = 2;
 const QUERY_FAILED: i32 = 1;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the repository root exists")
+    common::repo_root()
 }
 
 fn example(name: &str) -> String {
@@ -38,23 +36,11 @@ fn example(name: &str) -> String {
 }
 
 fn run_in(current_dir: &Path, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(current_dir, args)
 }
 
 fn run(args: &[String]) -> Output {
-    run_in(&repo_root(), args)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_in(&common::repo_root(), args)
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -69,42 +55,7 @@ fn assert_exit(output: &Output, expected: i32) {
 }
 
 /// A temporary directory outside the repository, removed when the test ends.
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("std-deduce-case-{}-{tag}-{n}", std::process::id()));
-        fs::create_dir_all(&path).unwrap_or_else(|e| panic!("create {}: {e}", path.display()));
-        TempDir { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.path.join(name);
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        path
-    }
-
-    fn write_bytes(&self, name: &str, contents: &[u8]) -> PathBuf {
-        let path = self.path.join(name);
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+type TempDir = common::TempDir;
 
 fn example_case() -> Value {
     let text = fs::read_to_string(example("案件-住宅搜查.json"))
