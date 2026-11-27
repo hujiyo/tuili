@@ -12,9 +12,10 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use std_deduce_cert::{
-    judge_applicability, ApplicabilityAnchor, Assumption, Binding, CertExpr, Certificate,
-    EnvironmentIdentity, FactIdentity, Metadata, Node,
+    judge_applicability, Alternative, ApplicabilityAnchor, Assumption, Binding, CertExpr,
+    Certificate, EnvironmentIdentity, FactIdentity, Metadata, Node, Source,
 };
+use std_deduce_kernel::name;
 use std_deduce_lang::Library;
 
 const PROVED: i32 = 0;
@@ -776,6 +777,14 @@ rule 后规 :
             .expect("the rule exists");
         judge_applicability(&declaration.scope, &no_input)
     };
+    let decl_sources = |decl: &str| {
+        env.get(&name(decl))
+            .expect("the declaration exists")
+            .sources
+            .iter()
+            .map(Source::from)
+            .collect()
+    };
     let rule_node =
         |rule: &str, conclusion: CertExpr, premises: Vec<usize>| Node::RuleApplication {
             choices: Vec::new(),
@@ -790,7 +799,7 @@ rule 后规 :
                     name: "甲".to_owned(),
                 },
             }],
-            sources: Vec::new(),
+            sources: decl_sources(rule),
             applicability: Box::new(applicability(rule)),
         };
     let atom = |predicate: &str| CertExpr::App {
@@ -807,7 +816,7 @@ rule 后规 :
         assumptions: vec![Assumption {
             proposition: atom("其他"),
             identity: FactIdentity::UserAsserted,
-            sources: Vec::new(),
+            sources: decl_sources("其他事实"),
             label: None,
             occurred_at: std_deduce_cert::Explicit::none(),
             occurred_in: std_deduce_cert::Explicit::none(),
@@ -819,7 +828,18 @@ rule 后规 :
             rule_node("后规", atom("结论"), vec![1]),
         ],
         root: Some(2),
-        alternatives: Vec::new(),
+        alternatives: vec![
+            Alternative {
+                proposition: atom("行为"),
+                witnesses: vec![1],
+                truncated: false,
+            },
+            Alternative {
+                proposition: atom("结论"),
+                witnesses: vec![2],
+                truncated: false,
+            },
+        ],
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),

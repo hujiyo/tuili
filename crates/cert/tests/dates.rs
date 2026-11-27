@@ -8,11 +8,12 @@
 //! `crates/cli/tests/dates.rs`.
 
 use std_deduce_cert::{
-    check, expression_key, ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind,
-    ApplicabilityVerdict, Assumption, Binding, CertDate, CertExpr, Certificate,
-    EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, RuleApplicability,
+    check, expression_key, Alternative, ApplicabilityBasis, ApplicabilityReason,
+    ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertDate, CertExpr,
+    Certificate, EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node,
+    RuleApplicability, Source,
 };
-use std_deduce_kernel::Env;
+use std_deduce_kernel::{name, Env};
 use std_deduce_lang::Library;
 
 /// One rule that steps a start day by three years, and one guarded rule that
@@ -45,6 +46,35 @@ fn env() -> Env {
         .load("cert-dates", THEORY)
         .expect("test theory loads");
     library.env
+}
+
+/// The declaration's provenance, converted to the certificate's source record.
+fn declared_sources(rule: &str) -> Vec<Source> {
+    env()
+        .get(&name(rule))
+        .expect("the declaration exists")
+        .sources
+        .iter()
+        .map(Source::from)
+        .collect()
+}
+
+/// One witness group for a derivation node's own conclusion.
+fn witness_groups(nodes: &[Node]) -> Vec<Alternative> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| match node {
+            Node::RuleApplication { conclusion, .. } | Node::AxiomInstance { conclusion, .. } => {
+                Some(Alternative {
+                    proposition: conclusion.clone(),
+                    witnesses: vec![id],
+                    truncated: false,
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn constant(name: &str) -> CertExpr {
@@ -107,6 +137,7 @@ fn bindings(values: Vec<(&str, CertExpr)>) -> Vec<Binding> {
 }
 
 fn certificate(nodes: Vec<Node>, root: usize, assumptions: Vec<Assumption>) -> Certificate {
+    let alternatives = witness_groups(&nodes);
     Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Unrecorded,
@@ -114,7 +145,7 @@ fn certificate(nodes: Vec<Node>, root: usize, assumptions: Vec<Assumption>) -> C
         interpretations: Vec::new(),
         nodes,
         root: Some(root),
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
@@ -130,7 +161,7 @@ fn date_node(conclusion: CertExpr, computed: Option<CertExpr>) -> Node {
         choices: Vec::new(),
         premises: vec![0],
         bindings: bindings(vec![("p", constant("甲")), ("d", day("2020-05-06"))]),
-        sources: Vec::new(),
+        sources: declared_sources("截止日"),
         applicability: unscoped_applicability(),
     }
 }
@@ -302,7 +333,7 @@ fn a_date_step_that_leaves_the_range_is_an_error() {
                 choices: Vec::new(),
                 premises: vec![0],
                 bindings: bindings(vec![("p", constant("甲")), ("d", day("9999-12-31"))]),
-                sources: Vec::new(),
+                sources: declared_sources("截止日"),
                 applicability: unscoped_applicability(),
             },
         ],
@@ -347,7 +378,7 @@ fn a_guard_over_dates_is_recomputed() {
             ),
             holds: Explicit::some(holds),
         }],
-        sources: Vec::new(),
+        sources: declared_sources("逾期认定"),
         applicability: unscoped_applicability(),
     };
     let start = apply("起算", vec![constant("甲"), day("2020-05-06")]);

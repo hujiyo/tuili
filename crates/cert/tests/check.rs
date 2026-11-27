@@ -7,12 +7,12 @@
 use std_deduce_cert::{
     check, Alternative, ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind,
     ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate, CheckError, CheckReport,
-    Conflict, EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, ObligationKind,
-    OpenObligation, PriorityClause, PriorityEdge, PriorityOrigin, Provenance, Resolution,
-    ResolutionBasis, RuleApplicability, Side, Source, UnresolvedReason,
-    MAX_CERT_WITNESSES_PER_CONCLUSION,
+    Conflict, EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, GapAxiomCandidate,
+    GapCandidate, Metadata, Node, ObligationKind, OpenObligation, PriorityClause, PriorityEdge,
+    PriorityOrigin, Provenance, Resolution, ResolutionBasis, RuleApplicability, Side, Source,
+    UnresolvedReason, MAX_CERT_WITNESSES_PER_CONCLUSION,
 };
-use std_deduce_kernel::Env;
+use std_deduce_kernel::{name, Env};
 use std_deduce_lang::Library;
 
 const THEORY: &str = r#"
@@ -1076,10 +1076,18 @@ fn atom(predicate: &str, object: &str) -> CertExpr {
 }
 
 fn fact(proposition: CertExpr, identity: FactIdentity) -> Assumption {
+    // Facts registered by the `env_with_facts` fixture carry the one declared
+    // citation; the assumption must record it field by field. A disputed fact
+    // is rejected before the sources are compared.
+    let sources = if identity == FactIdentity::Disputed {
+        Vec::new()
+    } else {
+        vec![citation("测试", "夹具")]
+    };
     Assumption {
         proposition,
         identity,
-        sources: Vec::new(),
+        sources,
         label: None,
         occurred_at: Explicit::none(),
         occurred_in: Explicit::none(),
@@ -1112,11 +1120,27 @@ fn assumption_node(assumption: usize) -> Node {
     Node::Assumption { assumption }
 }
 
-fn rule_node(conclusion: CertExpr, premises: Vec<usize>, bindings: Vec<(&str, CertExpr)>) -> Node {
-    rule_node_for("r", conclusion, premises, bindings)
+/// The declaration's provenance, converted to the certificate's source record.
+fn declared_sources(env: &Env, declaration: &str) -> Vec<Source> {
+    env.get(&name(declaration))
+        .expect("the declaration exists")
+        .sources
+        .iter()
+        .map(Source::from)
+        .collect()
+}
+
+fn rule_node(
+    env: &Env,
+    conclusion: CertExpr,
+    premises: Vec<usize>,
+    bindings: Vec<(&str, CertExpr)>,
+) -> Node {
+    rule_node_for(env, "r", conclusion, premises, bindings)
 }
 
 fn rule_node_for(
+    env: &Env,
     rule: &str,
     conclusion: CertExpr,
     premises: Vec<usize>,
@@ -1136,7 +1160,7 @@ fn rule_node_for(
                 value,
             })
             .collect(),
-        sources: Vec::new(),
+        sources: declared_sources(env, rule),
         applicability: unscoped_applicability(),
     }
 }
@@ -1165,6 +1189,22 @@ fn gap_node(proposition: CertExpr) -> Node {
 }
 
 fn certificate(assumptions: Vec<Assumption>, nodes: Vec<Node>, root: Option<usize>) -> Certificate {
+    // Each derivation step appears in the witness group of its own conclusion;
+    // these one-witness certificates record that group inline.
+    let alternatives = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| match node {
+            Node::RuleApplication { conclusion, .. } | Node::AxiomInstance { conclusion, .. } => {
+                Some(Alternative {
+                    proposition: conclusion.clone(),
+                    witnesses: vec![id],
+                    truncated: false,
+                })
+            }
+            _ => None,
+        })
+        .collect();
     Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Unrecorded,
@@ -1172,19 +1212,24 @@ fn certificate(assumptions: Vec<Assumption>, nodes: Vec<Node>, root: Option<usiz
         interpretations: Vec::new(),
         nodes,
         root,
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
     }
 }
 
-fn legal_certificate() -> Certificate {
+fn legal_certificate(env: &Env) -> Certificate {
     certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                env,
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     )
@@ -1202,7 +1247,7 @@ fn reject_at(cert: &Certificate, node: usize) -> CheckError {
 
 #[test]
 fn legal_certificate_passes() {
-    let report = check(&env(), &legal_certificate()).expect("legal certificate passes");
+    let report = check(&env(), &legal_certificate(&env())).expect("legal certificate passes");
     assert_eq!(
         report,
         CheckReport {
@@ -1221,7 +1266,7 @@ fn legal_certificate_passes() {
 
 #[test]
 fn a_non_truncated_witness_group_may_not_exceed_the_bound() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.alternatives = vec![Alternative {
         proposition: atom("违法", "张三"),
         witnesses: vec![1; MAX_CERT_WITNESSES_PER_CONCLUSION + 1],
@@ -1246,7 +1291,7 @@ fn a_non_truncated_witness_group_may_not_exceed_the_bound() {
 
 #[test]
 fn a_truncated_witness_group_must_hold_exactly_the_bound() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.alternatives = vec![Alternative {
         proposition: atom("违法", "张三"),
         witnesses: vec![1],
@@ -1261,7 +1306,7 @@ fn a_truncated_witness_group_must_hold_exactly_the_bound() {
 
 #[test]
 fn the_same_conclusion_may_not_have_two_witness_groups() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     let group = Alternative {
         proposition: atom("违法", "张三"),
         witnesses: vec![1],
@@ -1301,8 +1346,9 @@ fn assumption_root_is_a_conditional_proof() {
 
 #[test]
 fn premise_count_mismatch_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.nodes[1] = rule_node(
+        &env(),
         atom("违法", "张三"),
         Vec::new(),
         vec![("p", constant("张三"))],
@@ -1313,8 +1359,9 @@ fn premise_count_mismatch_is_rejected() {
 
 #[test]
 fn extra_premise_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.nodes[1] = rule_node(
+        &env(),
         atom("违法", "张三"),
         vec![0, 0],
         vec![("p", constant("张三"))],
@@ -1325,8 +1372,13 @@ fn extra_premise_is_rejected() {
 
 #[test]
 fn out_of_range_premise_node_is_rejected() {
-    let mut cert = legal_certificate();
-    cert.nodes[1] = rule_node(atom("违法", "张三"), vec![7], vec![("p", constant("张三"))]);
+    let mut cert = legal_certificate(&env());
+    cert.nodes[1] = rule_node(
+        &env(),
+        atom("违法", "张三"),
+        vec![7],
+        vec![("p", constant("张三"))],
+    );
     let error = reject_at(&cert, 1);
     assert!(error.message.contains("越界"), "{error}");
 }
@@ -1336,7 +1388,12 @@ fn forward_premise_reference_is_rejected() {
     let cert = certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
-            rule_node(atom("违法", "张三"), vec![1], vec![("p", constant("张三"))]),
+            rule_node(
+                &env(),
+                atom("违法", "张三"),
+                vec![1],
+                vec![("p", constant("张三"))],
+            ),
             assumption_node(0),
         ],
         Some(0),
@@ -1347,7 +1404,7 @@ fn forward_premise_reference_is_rejected() {
 
 #[test]
 fn unknown_rule_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     let Node::RuleApplication { rule, .. } = &mut cert.nodes[1] else {
         panic!("node 1 is a rule application");
     };
@@ -1358,7 +1415,7 @@ fn unknown_rule_is_rejected() {
 
 #[test]
 fn non_rule_declaration_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     let Node::RuleApplication { rule, .. } = &mut cert.nodes[1] else {
         panic!("node 1 is a rule application");
     };
@@ -1369,16 +1426,17 @@ fn non_rule_declaration_is_rejected() {
 
 #[test]
 fn missing_binding_is_rejected() {
-    let mut cert = legal_certificate();
-    cert.nodes[1] = rule_node(atom("违法", "张三"), vec![0], Vec::new());
+    let mut cert = legal_certificate(&env());
+    cert.nodes[1] = rule_node(&env(), atom("违法", "张三"), vec![0], Vec::new());
     let error = reject_at(&cert, 1);
     assert!(error.message.contains("没有绑定"), "{error}");
 }
 
 #[test]
 fn unknown_binding_parameter_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.nodes[1] = rule_node(
+        &env(),
         atom("违法", "张三"),
         vec![0],
         vec![("p", constant("张三")), ("q", constant("李四"))],
@@ -1389,8 +1447,9 @@ fn unknown_binding_parameter_is_rejected() {
 
 #[test]
 fn duplicate_binding_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.nodes[1] = rule_node(
+        &env(),
         atom("违法", "张三"),
         vec![0],
         vec![("p", constant("张三")), ("p", constant("李四"))],
@@ -1401,8 +1460,9 @@ fn duplicate_binding_is_rejected() {
 
 #[test]
 fn unclosed_binding_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.nodes[1] = rule_node(
+        &env(),
         atom("违法", "张三"),
         vec![0],
         vec![("p", CertExpr::Var { index: 0 })],
@@ -1413,16 +1473,26 @@ fn unclosed_binding_is_rejected() {
 
 #[test]
 fn binding_drift_is_rejected() {
-    let mut cert = legal_certificate();
-    cert.nodes[1] = rule_node(atom("违法", "李四"), vec![0], vec![("p", constant("李四"))]);
+    let mut cert = legal_certificate(&env());
+    cert.nodes[1] = rule_node(
+        &env(),
+        atom("违法", "李四"),
+        vec![0],
+        vec![("p", constant("李四"))],
+    );
     let error = reject_at(&cert, 1);
     assert!(error.message.contains("第 1 个前提实例"), "{error}");
 }
 
 #[test]
 fn conclusion_mismatch_is_rejected() {
-    let mut cert = legal_certificate();
-    cert.nodes[1] = rule_node(atom("违法", "李四"), vec![0], vec![("p", constant("张三"))]);
+    let mut cert = legal_certificate(&env());
+    cert.nodes[1] = rule_node(
+        &env(),
+        atom("违法", "李四"),
+        vec![0],
+        vec![("p", constant("张三"))],
+    );
     let error = reject_at(&cert, 1);
     assert!(error.message.contains("实例结论"), "{error}");
 }
@@ -1434,7 +1504,12 @@ fn proved_unless_condition_is_rejected() {
         vec![
             assumption_node(0),
             assumption_node(1),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env(),
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(2),
     );
@@ -1448,7 +1523,12 @@ fn unless_proved_later_in_the_certificate_still_blocks() {
         vec![premise(atom("侵占", "张三")), premise(atom("无辜", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env(),
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
             assumption_node(1),
         ],
         Some(1),
@@ -1461,7 +1541,7 @@ fn unless_proved_later_in_the_certificate_still_blocks() {
 fn environment_axiom_blocks_unless_when_the_certificate_omits_its_node() {
     // The same certificate passes when the axiom is absent: only the trimmed
     // proof differs, the environment fact is what the step must see.
-    let cert = legal_certificate();
+    let cert = legal_certificate(&env());
     check(&env(), &cert).expect("without the axiom the certificate passes");
 
     let error =
@@ -1475,39 +1555,47 @@ fn environment_axiom_blocks_unless_when_the_certificate_omits_its_node() {
 /// must not let it block a step — the reasoner does not seed it either.
 #[test]
 fn a_disputed_environment_fact_does_not_block_a_step() {
-    let cert = legal_certificate();
+    let cert = legal_certificate(&env());
     check(&disputed_env(), &cert).expect("a disputed fact is not an asserted premise");
 }
 
 #[test]
 fn unless_that_depends_on_a_premise_binder_is_rejected() {
+    let env = dependent_env();
     let cert = certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
-            rule_node_for("依赖阻断", atom("违法", "张三"), vec![0], Vec::new()),
+            rule_node_for(&env, "依赖阻断", atom("违法", "张三"), vec![0], Vec::new()),
         ],
         Some(1),
     );
-    let error = check(&dependent_env(), &cert)
-        .expect_err("a blocker that mentions a premise binder is not supported");
+    let error =
+        check(&env, &cert).expect_err("a blocker that mentions a premise binder is not supported");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("依赖前提暂不支持"), "{error}");
 }
 
 #[test]
 fn a_later_premise_that_depends_on_a_premise_binder_is_rejected() {
+    let env = dependent_env();
     let cert = certificate(
         vec![premise(atom("侵占", "张三")), premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
             assumption_node(1),
-            rule_node_for("依赖前提", atom("违法", "张三"), vec![0, 1], Vec::new()),
+            rule_node_for(
+                &env,
+                "依赖前提",
+                atom("违法", "张三"),
+                vec![0, 1],
+                Vec::new(),
+            ),
         ],
         Some(2),
     );
-    let error = check(&dependent_env(), &cert)
-        .expect_err("a premise that mentions a premise binder is not supported");
+    let error =
+        check(&env, &cert).expect_err("a premise that mentions a premise binder is not supported");
     assert_eq!(error.node, Some(2), "{error}");
     assert!(error.message.contains("依赖前提暂不支持"), "{error}");
 }
@@ -1518,7 +1606,12 @@ fn gap_cannot_be_a_premise() {
         Vec::new(),
         vec![
             gap_node(atom("侵占", "张三")),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env(),
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     );
@@ -1528,7 +1621,7 @@ fn gap_cannot_be_a_premise() {
 
 #[test]
 fn root_index_out_of_range_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.root = Some(9);
     let error = reject_at(&cert, 9);
     assert!(error.message.contains("根节点索引越界"), "{error}");
@@ -1536,7 +1629,13 @@ fn root_index_out_of_range_is_rejected() {
 
 #[test]
 fn root_may_be_a_gap_and_is_not_proved() {
-    let cert = certificate(Vec::new(), vec![gap_node(atom("侵占", "张三"))], Some(0));
+    let mut cert = certificate(Vec::new(), vec![gap_node(atom("侵占", "张三"))], Some(0));
+    cert.open_obligations.push(OpenObligation {
+        id: "gap-0".to_owned(),
+        kind: ObligationKind::MissingPremise,
+        description: "缺少前提，需要人判断".to_owned(),
+        nodes: vec![0],
+    });
     let report = check(&env(), &cert).expect("a gap-only certificate is well-formed");
     assert_eq!(
         report,
@@ -1546,7 +1645,7 @@ fn root_may_be_a_gap_and_is_not_proved() {
             assumption_count: 0,
             conflict_resolved: false,
             root_conflict_unresolved: false,
-            requires_human: false,
+            requires_human: true,
             priority_sources_checked: true,
             priority_edges_checked: 0,
             nodes_checked: 1,
@@ -1556,7 +1655,7 @@ fn root_may_be_a_gap_and_is_not_proved() {
 
 #[test]
 fn root_in_an_unresolved_conflict_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.conflicts.push(Conflict {
         left: atom("违法", "张三"),
         right: atom("无辜", "张三"),
@@ -1568,6 +1667,12 @@ fn root_in_an_unresolved_conflict_is_rejected() {
             reason: UnresolvedReason::UnknownWitnesses,
         },
     });
+    cert.open_obligations.push(OpenObligation {
+        id: "conflict-0".to_owned(),
+        kind: ObligationKind::UnresolvedConflict,
+        description: "冲突尚未裁决，需要人判断".to_owned(),
+        nodes: Vec::new(),
+    });
     let error = reject_at(&cert, 1);
     assert!(error.message.contains("未决状态"), "{error}");
     assert!(error.message.contains("冲突"), "{error}");
@@ -1575,7 +1680,7 @@ fn root_in_an_unresolved_conflict_is_rejected() {
 
 #[test]
 fn root_on_the_losing_side_of_a_resolved_conflict_is_rejected() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     // The right side is an assumption; the root's side is a rule. Add the
     // assumed proposition to the certificate's assumption table, as a real
     // certificate would.
@@ -1604,7 +1709,7 @@ fn root_on_the_losing_side_of_a_resolved_conflict_is_rejected() {
 
 #[test]
 fn root_on_the_winning_side_of_a_resolved_conflict_is_reported() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     // A strict assumption on the left outranks the rule on the right. The
     // assumed proposition is listed in the certificate's assumption table and
     // registered with the same identity in the environment.
@@ -1632,7 +1737,7 @@ fn root_on_the_winning_side_of_a_resolved_conflict_is_reported() {
 
 #[test]
 fn an_unresolved_conflict_about_another_proposition_does_not_reject_the_root() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.conflicts.push(Conflict {
         left: atom("侵占", "李四"),
         right: atom("违法", "李四"),
@@ -1644,17 +1749,23 @@ fn an_unresolved_conflict_about_another_proposition_does_not_reject_the_root() {
             reason: UnresolvedReason::UnknownWitnesses,
         },
     });
+    cert.open_obligations.push(OpenObligation {
+        id: "conflict-0".to_owned(),
+        kind: ObligationKind::UnresolvedConflict,
+        description: "冲突尚未裁决，需要人判断".to_owned(),
+        nodes: Vec::new(),
+    });
     let report = check(&env(), &cert).expect("only the root's conflicts are adjudicated");
     assert!(!report.conflict_resolved);
 }
 
 #[test]
 fn open_obligations_do_not_fail_but_require_human() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.open_obligations.push(OpenObligation {
-        id: "ob-1".to_owned(),
-        kind: ObligationKind::MissingSource,
-        description: "缺少来源".to_owned(),
+        id: std_deduce_cert::LOCAL_EXTENSION_OBLIGATION_ID.to_owned(),
+        kind: ObligationKind::NeedsHumanDetermination,
+        description: "案件本地扩展需要人判断".to_owned(),
         nodes: vec![1],
     });
     let report = check(&env(), &cert).expect("open obligations do not fail the check");
@@ -1714,7 +1825,7 @@ fn an_edited_open_concept_description_is_rejected_and_escaped() {
 
 #[test]
 fn missing_root_is_not_proved() {
-    let mut cert = legal_certificate();
+    let mut cert = legal_certificate(&env());
     cert.root = None;
     let report = check(&env(), &cert).expect("a rootless certificate is well-formed");
     assert!(!report.root_proved);
@@ -1744,15 +1855,21 @@ fn assumption_must_be_a_proposition() {
 /// proves `无辜 张三`, and the certificate's silence is not a counter-proof.
 #[test]
 fn derived_blocker_is_not_bypassed_by_omitting_its_node() {
+    let env = derived_blocker_env();
     let cert = certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env,
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     );
-    let error = check(&derived_blocker_env(), &cert)
+    let error = check(&env, &cert)
         .expect_err("a blocker derived by an environment rule must not be omitted");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(
@@ -1765,15 +1882,21 @@ fn derived_blocker_is_not_bypassed_by_omitting_its_node() {
 /// after one layer of environment rules.
 #[test]
 fn transitive_derived_blocker_is_detected() {
+    let env = transitive_blocker_env();
     let cert = certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env,
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     );
-    let error = check(&transitive_blocker_env(), &cert)
+    let error = check(&env, &cert)
         .expect_err("a blocker derived through two environment rules must be found");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(
@@ -1786,15 +1909,21 @@ fn transitive_derived_blocker_is_detected() {
 /// are not enough: the individual matters.
 #[test]
 fn unrelated_individual_does_not_block() {
+    let env = unrelated_blocker_env();
     let cert = certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env,
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     );
-    let report = check(&unrelated_blocker_env(), &cert)
+    let report = check(&env, &cert)
         .expect("a blocker derived for another individual does not block this step");
     assert!(report.root_proved);
 }
@@ -1807,7 +1936,12 @@ fn unused_blocker_assumption_is_detected() {
         vec![premise(atom("侵占", "张三")), premise(atom("无辜", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env(),
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     );
@@ -1822,16 +1956,21 @@ fn unused_blocker_assumption_is_detected() {
 /// derives nothing, so the blocker is not reachable.
 #[test]
 fn a_rule_that_cannot_derive_the_blocker_does_not_block() {
+    let env = unmatched_blocker_env();
     let cert = certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env,
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     );
-    let report = check(&unmatched_blocker_env(), &cert)
-        .expect("a rule whose premises match no fact derives nothing");
+    let report = check(&env, &cert).expect("a rule whose premises match no fact derives nothing");
     assert!(report.root_proved);
 }
 
@@ -1840,7 +1979,8 @@ fn a_rule_that_cannot_derive_the_blocker_does_not_block() {
 /// intermediate rule, or `r`'s blocker looks clear.
 #[test]
 fn opaque_head_propagates_through_an_intermediate_rule() {
-    let error = check(&opaque_chain_env(), &legal_certificate())
+    let env = opaque_chain_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("the opaque conclusion must propagate through the intermediate rule");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -1850,7 +1990,8 @@ fn opaque_head_propagates_through_an_intermediate_rule() {
 /// `无辜 张三` is a pattern as well.
 #[test]
 fn opaque_head_propagation_reaches_a_fixed_point() {
-    let error = check(&opaque_transitive_chain_env(), &legal_certificate())
+    let env = opaque_transitive_chain_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("opaque conclusions must propagate across multiple rules");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -1861,7 +2002,8 @@ fn opaque_head_propagation_reaches_a_fixed_point() {
 /// the propagation graph instead of being silently dropped from it.
 #[test]
 fn opaque_head_propagates_through_another_opaque_rule() {
-    let error = check(&opaque_chain_through_opaque_env(), &legal_certificate())
+    let env = opaque_chain_through_opaque_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("an opaque rule's conclusion must stay in the propagation graph");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -1871,7 +2013,8 @@ fn opaque_head_propagates_through_another_opaque_rule() {
 /// premise. Propagation must still find it.
 #[test]
 fn opaque_head_propagates_from_a_nested_premise() {
-    let error = check(&opaque_nested_chain_env(), &legal_certificate())
+    let env = opaque_nested_chain_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("a nested occurrence of an opaque conclusion must propagate");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -1881,7 +2024,8 @@ fn opaque_head_propagates_from_a_nested_premise() {
 /// `中间 甲` and instantiates its own conclusion with it.
 #[test]
 fn a_parameter_head_premise_is_opaque_when_opaque_heads_exist() {
-    let error = check(&opaque_variable_head_env(), &legal_certificate())
+    let env = opaque_variable_head_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("a parameter-head premise must consume the opaque conclusion");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -1891,7 +2035,8 @@ fn a_parameter_head_premise_is_opaque_when_opaque_heads_exist() {
 /// reject, not pass.
 #[test]
 fn unless_without_extractable_head_is_rejected() {
-    let error = check(&headless_unless_env(), &legal_certificate())
+    let env = headless_unless_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("a blocker without an extractable head cannot be cleared");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("没有可提取的谓词头"), "{error}");
@@ -1909,7 +2054,8 @@ fn unused_assumption_must_be_a_proposition() {
 /// but with a different binder name. String keys miss it; conversion must not.
 #[test]
 fn alpha_variant_of_blocker_is_detected() {
-    let error = check(&alpha_variant_env(), &legal_certificate())
+    let env = alpha_variant_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("an alpha variant of the derived blocker must block the step");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(
@@ -1921,7 +2067,8 @@ fn alpha_variant_of_blocker_is_detected() {
 /// The environment derives `可信 侵占`; the blocker is its η-expanded form.
 #[test]
 fn eta_variant_of_blocker_is_detected() {
-    let error = check(&eta_variant_env(), &legal_certificate())
+    let env = eta_variant_env();
+    let error = check(&env, &legal_certificate(&env))
         .expect_err("an eta variant of the derived blocker must block the step");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(
@@ -1934,7 +2081,13 @@ fn eta_variant_of_blocker_is_detected() {
 /// A gap-only certificate has no `unless`, so it must not run the closure.
 #[test]
 fn a_gap_certificate_does_not_require_the_unless_closure() {
-    let cert = certificate(Vec::new(), vec![gap_node(atom("P", "c0"))], Some(0));
+    let mut cert = certificate(Vec::new(), vec![gap_node(atom("P", "c0"))], Some(0));
+    cert.open_obligations.push(OpenObligation {
+        id: "gap-0".to_owned(),
+        kind: ObligationKind::MissingPremise,
+        description: "缺少前提，需要人判断".to_owned(),
+        nodes: vec![0],
+    });
     let report = check(&many_facts_env(), &cert)
         .expect("a certificate without unless conditions does not need the closure");
     assert!(!report.root_proved);
@@ -1942,28 +2095,34 @@ fn a_gap_certificate_does_not_require_the_unless_closure() {
 
 #[test]
 fn an_opaque_rule_head_prevents_clearing_the_blocker() {
+    let env = opaque_blocker_env();
     let cert = certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
-            rule_node(atom("违法", "张三"), vec![0], vec![("p", constant("张三"))]),
+            rule_node(
+                &env,
+                atom("违法", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
         ],
         Some(1),
     );
-    let error = check(&opaque_blocker_env(), &cert)
-        .expect_err("an unconfirmable blocker must not be cleared");
+    let error = check(&env, &cert).expect_err("an unconfirmable blocker must not be cleared");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
     assert!(error.message.contains("无法静态求值"), "{error}");
 }
 
 /// A rule step whose only `unless` is `rule`'s, instantiated with `p = 张三`.
-fn gated_step(rule: &str) -> Certificate {
+fn gated_step(env: &Env, rule: &str) -> Certificate {
     certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
             rule_node_for(
+                env,
                 rule,
                 atom("违法", "张三"),
                 vec![0],
@@ -1979,11 +2138,11 @@ fn gated_step(rule: &str) -> Certificate {
 #[test]
 fn opaque_ground_conclusion_blocks_only_its_own_argument() {
     let env = opaque_ground_conclusion_env();
-    let report = check(&env, &gated_step("r张三"))
+    let report = check(&env, &gated_step(&env, "r张三"))
         .expect("an opaque conclusion about another individual must not block");
     assert!(report.root_proved);
 
-    let error = check(&env, &gated_step("r李四"))
+    let error = check(&env, &gated_step(&env, "r李四"))
         .expect_err("the opaque rule's own ground conclusion must block");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -1995,7 +2154,7 @@ fn opaque_ground_conclusion_blocks_only_its_own_argument() {
 fn opaque_variable_conclusion_blocks_every_individual() {
     let env = opaque_variable_conclusion_env();
     for rule in ["r张三", "r李四"] {
-        let error = check(&env, &gated_step(rule))
+        let error = check(&env, &gated_step(&env, rule))
             .expect_err("an opaque variable conclusion must block every individual");
         assert_eq!(error.node, Some(1), "{error}");
         assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2007,11 +2166,11 @@ fn opaque_variable_conclusion_blocks_every_individual() {
 #[test]
 fn opaque_chain_reaches_the_blocker_argument() {
     let env = opaque_argument_chain_env();
-    let report = check(&env, &gated_step("r张三"))
+    let report = check(&env, &gated_step(&env, "r张三"))
         .expect("the chained conclusion is about another individual");
     assert!(report.root_proved);
 
-    let error = check(&env, &gated_step("r李四"))
+    let error = check(&env, &gated_step(&env, "r李四"))
         .expect_err("the chain must propagate 中间 李四 to 无辜 李四");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2022,12 +2181,12 @@ fn opaque_chain_reaches_the_blocker_argument() {
 #[test]
 fn opaque_nested_premise_reaches_the_blocker_argument() {
     let env = opaque_nested_argument_env();
-    let report = check(&env, &gated_step("r张三"))
+    let report = check(&env, &gated_step(&env, "r张三"))
         .expect("a nested opaque conclusion about 李四 must not block 张三");
     assert!(report.root_proved);
 
-    let error =
-        check(&env, &gated_step("r李四")).expect_err("the nested premise must consume 中间 李四");
+    let error = check(&env, &gated_step(&env, "r李四"))
+        .expect_err("the nested premise must consume 中间 李四");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
 }
@@ -2036,13 +2195,13 @@ fn opaque_nested_premise_reaches_the_blocker_argument() {
 #[test]
 fn opaque_parameter_head_instantiates_the_conclusion() {
     let env = opaque_parameter_head_env();
-    let error = check(&env, &gated_step("r张三"))
+    let error = check(&env, &gated_step(&env, "r张三"))
         .expect_err("a parameter-head premise must consume the opaque conclusion");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
 
-    let report =
-        check(&env, &gated_step("r李四")).expect("the instantiated conclusion is about 张三 only");
+    let report = check(&env, &gated_step(&env, "r李四"))
+        .expect("the instantiated conclusion is about 张三 only");
     assert!(report.root_proved);
 }
 
@@ -2053,7 +2212,7 @@ fn opaque_parameter_head_instantiates_the_conclusion() {
 fn opaque_applied_variable_conclusion_blocks_every_application() {
     let env = opaque_applied_variable_env();
     for rule in ["r二元", "r二元同参"] {
-        let error = check(&env, &gated_step(rule))
+        let error = check(&env, &gated_step(&env, rule))
             .expect_err("an applied function parameter must conservatively block any proposition");
         assert_eq!(error.node, Some(1), "{error}");
         assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2066,13 +2225,13 @@ fn opaque_applied_variable_conclusion_blocks_every_application() {
 fn opaque_same_head_does_not_pollute_argument_or_nesting() {
     let env = opaque_same_head_structure_env();
     for rule in ["r另一参数", "r另一层"] {
-        let report = check(&env, &gated_step(rule))
+        let report = check(&env, &gated_step(&env, rule))
             .expect("another argument or nesting depth must not be blocked");
         assert!(report.root_proved);
     }
 
-    let error =
-        check(&env, &gated_step("r自身")).expect_err("the opaque conclusion itself must block");
+    let error = check(&env, &gated_step(&env, "r自身"))
+        .expect_err("the opaque conclusion itself must block");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
 }
@@ -2082,7 +2241,7 @@ fn opaque_same_head_does_not_pollute_argument_or_nesting() {
 #[test]
 fn opaque_eta_variant_of_the_conclusion_blocks() {
     let env = opaque_eta_conclusion_env();
-    let error = check(&env, &gated_step("r"))
+    let error = check(&env, &gated_step(&env, "r"))
         .expect_err("an eta variant of the opaque conclusion must block");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2093,7 +2252,7 @@ fn opaque_eta_variant_of_the_conclusion_blocks() {
 #[test]
 fn opaque_eta_variant_propagates_through_a_premise() {
     let env = opaque_eta_propagation_env();
-    let error = check(&env, &gated_step("r"))
+    let error = check(&env, &gated_step(&env, "r"))
         .expect_err("an eta-expanded premise must still consume the opaque conclusion");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2105,7 +2264,7 @@ fn opaque_eta_variant_propagates_through_a_premise() {
 #[test]
 fn opaque_beta_premise_is_conservative() {
     let env = opaque_beta_premise_env();
-    let error = check(&env, &gated_step("r"))
+    let error = check(&env, &gated_step(&env, "r"))
         .expect_err("a parameter application in a premise must not hide the blocker");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2117,7 +2276,7 @@ fn opaque_beta_premise_is_conservative() {
 #[test]
 fn opaque_applied_variable_under_a_binder_is_conservative() {
     let env = opaque_bound_application_env();
-    let error = check(&env, &gated_step("r"))
+    let error = check(&env, &gated_step(&env, "r"))
         .expect_err("a binder-dependent application instance must not be missed");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2126,12 +2285,18 @@ fn opaque_applied_variable_under_a_binder_is_conservative() {
 /// A step proving `Q x0` while `r` is gated by `P (λz.z)`. The environment's
 /// rules A同 and Z常 conclude the identity lambda and the constant lambda
 /// respectively; their printed forms collide when the binder is anonymous.
-fn o_identity_certificate() -> Certificate {
+fn o_identity_certificate(env: &Env) -> Certificate {
     certificate(
         vec![premise(atom("Q", "x0"))],
         vec![
             assumption_node(0),
-            rule_node_for("r", atom("Q", "x0"), vec![0], vec![("p", constant("x0"))]),
+            rule_node_for(
+                env,
+                "r",
+                atom("Q", "x0"),
+                vec![0],
+                vec![("p", constant("x0"))],
+            ),
         ],
         Some(1),
     )
@@ -2171,7 +2336,7 @@ rule r :
   source text "测试" locator "夹具"
 "#,
     );
-    let error = check(&env, &o_identity_certificate())
+    let error = check(&env, &o_identity_certificate(&env))
         .expect_err("the identity schema must survive the constant schema with the same print");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("无法确认阻断状态"), "{error}");
@@ -2218,7 +2383,13 @@ rule r :
         vec![premise(atom("Q", "甲"))],
         vec![
             assumption_node(0),
-            rule_node_for("r", atom("Q", "甲"), vec![0], vec![("p", constant("甲"))]),
+            rule_node_for(
+                &env,
+                "r",
+                atom("Q", "甲"),
+                vec![0],
+                vec![("p", constant("甲"))],
+            ),
         ],
         Some(1),
     );
@@ -2260,7 +2431,7 @@ rule r :
   source text "测试" locator "夹具"
 "#,
     );
-    let error = check(&env, &o_identity_certificate())
+    let error = check(&env, &o_identity_certificate(&env))
         .expect_err("the identity fact must survive the constant fact with the same print");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(
@@ -2468,6 +2639,18 @@ fn cycle_edge() -> PriorityEdge {
 fn conflict_certificate(conflicts: Vec<Conflict>) -> Certificate {
     let mut cert = certificate(Vec::new(), Vec::new(), None);
     cert.conflicts = conflicts;
+    cert.open_obligations = cert
+        .conflicts
+        .iter()
+        .enumerate()
+        .filter(|(_, conflict)| matches!(conflict.resolution, Resolution::Unresolved { .. }))
+        .map(|(index, _)| OpenObligation {
+            id: format!("conflict-{index}"),
+            kind: ObligationKind::UnresolvedConflict,
+            description: "冲突尚未裁决，需要人判断".to_owned(),
+            nodes: Vec::new(),
+        })
+        .collect();
     cert
 }
 
@@ -3368,4 +3551,322 @@ fn a_rule_side_cannot_also_be_registered_as_an_environment_fact() {
             .contains("已在环境中登记为事实，不能同时记为规则推导"),
         "{error}"
     );
+}
+
+/// A gap node whose single candidate is rule `r` applied to `张三`, with the
+/// given held premises, blockers and sources.
+fn gap_candidate_cert(
+    held: Vec<CertExpr>,
+    missing: Vec<CertExpr>,
+    blocked_by: Vec<CertExpr>,
+    missing_branches: Vec<Option<usize>>,
+    sources: Vec<Source>,
+) -> Certificate {
+    let candidate = GapCandidate {
+        rule: "r".to_owned(),
+        bindings: vec![Binding {
+            parameter: "p".to_owned(),
+            value: constant("张三"),
+        }],
+        held,
+        missing,
+        missing_branches,
+        blocked_by,
+        guards: Vec::new(),
+        choices: Vec::new(),
+        sources,
+        applicability: *unscoped_applicability(),
+    };
+    let mut cert = certificate(
+        Vec::new(),
+        vec![Node::Gap {
+            proposition: atom("违法", "张三"),
+            axiom_candidates: Vec::new(),
+            candidates: vec![candidate],
+            note: None,
+        }],
+        Some(0),
+    );
+    cert.open_obligations.push(OpenObligation {
+        id: "gap-0".to_owned(),
+        kind: ObligationKind::MissingPremise,
+        description: "前提未证明".to_owned(),
+        nodes: vec![0],
+    });
+    cert
+}
+
+#[test]
+fn a_clean_gap_candidate_certificate_checks() {
+    let cert = gap_candidate_cert(
+        vec![atom("侵占", "张三")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        declared_sources(&env(), "r"),
+    );
+    let report = check(&env(), &cert).expect("a clean gap candidate checks");
+    assert!(!report.root_proved);
+}
+
+#[test]
+fn tampered_assumption_sources_are_rejected() {
+    let env = env_with_facts(&[("侵占", "张三", FactIdentity::Verified)]);
+    let mut assumption = fact(atom("侵占", "张三"), FactIdentity::Verified);
+    assumption.sources = vec![citation("测试", "伪造卷宗")];
+    let cert = certificate(vec![assumption], vec![assumption_node(0)], Some(0));
+    let error = check(&env, &cert).expect_err("a tampered assumption citation must be rejected");
+    assert!(error.message.contains("来源（sources）"), "{error}");
+    assert!(error.message.contains("条号"), "{error}");
+}
+
+#[test]
+fn assumption_label_is_display_metadata_not_an_assertion() {
+    let mut assumption = premise(atom("侵占", "张三"));
+    assumption.label = Some("伪造的台账编号".to_owned());
+    let cert = certificate(vec![assumption], vec![assumption_node(0)], Some(0));
+    let report = check(&env(), &cert).expect("an edited label is display metadata");
+    assert!(report.root_proved);
+}
+
+#[test]
+fn tampered_rule_sources_are_rejected() {
+    let mut cert = legal_certificate(&env());
+    let Node::RuleApplication { sources, .. } = &mut cert.nodes[1] else {
+        panic!("node 1 must be a rule application");
+    };
+    *sources = vec![citation("伪造法", "第一条")];
+    let error = reject_at(&cert, 1);
+    assert!(error.message.contains("来源（sources）"), "{error}");
+}
+
+#[test]
+fn a_derivation_step_without_its_witness_group_is_rejected() {
+    let mut cert = legal_certificate(&env());
+    cert.alternatives.clear();
+    let error = reject(&cert);
+    assert!(
+        error.message.contains("见证表中没有该结论对应的见证组"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_step_dropped_from_its_untruncated_group_is_rejected() {
+    let mut cert = legal_certificate(&env());
+    cert.alternatives[0].witnesses = Vec::new();
+    let error = reject(&cert);
+    assert!(
+        error.message.contains("没有任何见证节点")
+            || error.message.contains("未列入其结论的见证组"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_dropped_missing_premise_obligation_is_rejected() {
+    let cert = certificate(Vec::new(), vec![gap_node(atom("侵占", "张三"))], Some(0));
+    let error = reject(&cert);
+    assert!(error.message.contains("缺少前提义务"), "{error}");
+    assert!(error.message.contains("gap-0"), "{error}");
+}
+
+#[test]
+fn a_dropped_unresolved_conflict_obligation_is_rejected() {
+    let mut cert = conflict_certificate(vec![fact_fact_conflict(Resolution::Unresolved {
+        reason: UnresolvedReason::ConflictingAssumptions,
+    })]);
+    cert.assumptions = vec![premise(atom("侵占", "张三")), premise(atom("违法", "张三"))];
+    cert.open_obligations.clear();
+    let error = reject(&cert);
+    assert!(error.message.contains("冲突未决义务"), "{error}");
+    assert!(error.message.contains("conflict-0"), "{error}");
+}
+
+#[test]
+fn a_missing_source_obligation_is_refused() {
+    let mut cert = legal_certificate(&env());
+    cert.open_obligations.push(OpenObligation {
+        id: "clerk-note".to_owned(),
+        kind: ObligationKind::MissingSource,
+        description: "缺少来源".to_owned(),
+        nodes: Vec::new(),
+    });
+    let error = reject(&cert);
+    assert!(
+        error.message.contains("无法由环境与证书节点重算"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_needs_human_obligation_with_a_non_marker_id_is_refused() {
+    let mut cert = legal_certificate(&env());
+    cert.open_obligations.push(OpenObligation {
+        id: "free-form-note".to_owned(),
+        kind: ObligationKind::NeedsHumanDetermination,
+        description: "需要人判断".to_owned(),
+        nodes: Vec::new(),
+    });
+    let error = reject(&cert);
+    assert!(error.message.contains("本地扩展标记"), "{error}");
+}
+
+#[test]
+fn metadata_is_display_metadata_not_an_assertion() {
+    let mut cert = legal_certificate(&env());
+    cert.metadata = Metadata {
+        generated_at: Some("1999-01-01T00:00:00Z".to_owned()),
+        tool: Some("伪造工具".to_owned()),
+        tool_version: Some("0.0.0".to_owned()),
+    };
+    let report = check(&env(), &cert).expect("edited metadata is display metadata");
+    assert!(report.root_proved);
+}
+
+#[test]
+fn gap_note_is_display_metadata_not_an_assertion() {
+    let mut cert = certificate(Vec::new(), vec![gap_node(atom("侵占", "张三"))], Some(0));
+    if let Node::Gap { note, .. } = &mut cert.nodes[0] {
+        *note = Some("伪造的缺口说明".to_owned());
+    }
+    cert.open_obligations.push(OpenObligation {
+        id: "gap-0".to_owned(),
+        kind: ObligationKind::MissingPremise,
+        description: "前提未证明".to_owned(),
+        nodes: vec![0],
+    });
+    let report = check(&env(), &cert).expect("an edited gap note is display metadata");
+    assert!(!report.root_proved);
+}
+
+#[test]
+fn tampered_gap_candidate_sources_are_rejected() {
+    let cert = gap_candidate_cert(
+        vec![atom("侵占", "张三")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![citation("伪造法", "第一条")],
+    );
+    let error = reject(&cert);
+    assert!(error.message.contains("来源（sources）"), "{error}");
+}
+
+#[test]
+fn an_invented_gap_blocker_is_rejected() {
+    let cert = gap_candidate_cert(
+        vec![atom("侵占", "张三")],
+        Vec::new(),
+        vec![atom("无辜", "张三")],
+        Vec::new(),
+        declared_sources(&env(), "r"),
+    );
+    let error = reject(&cert);
+    assert!(error.message.contains("blocked_by"), "{error}");
+}
+
+#[test]
+fn cleared_missing_branch_labels_are_rejected() {
+    let cert = gap_candidate_cert(
+        Vec::new(),
+        vec![atom("侵占", "张三")],
+        Vec::new(),
+        Vec::new(),
+        declared_sources(&env(), "r"),
+    );
+    let error = reject(&cert);
+    assert!(error.message.contains("missing_branches"), "{error}");
+}
+
+#[test]
+fn an_invented_axiom_candidate_is_rejected() {
+    let mut cert = certificate(
+        Vec::new(),
+        vec![Node::Gap {
+            proposition: atom("违法", "张三"),
+            axiom_candidates: vec![GapAxiomCandidate {
+                axiom: "不存在的公理".to_owned(),
+                bindings: Vec::new(),
+                problem: None,
+            }],
+            candidates: Vec::new(),
+            note: None,
+        }],
+        Some(0),
+    );
+    cert.open_obligations.push(OpenObligation {
+        id: "gap-0".to_owned(),
+        kind: ObligationKind::MissingPremise,
+        description: "前提未证明".to_owned(),
+        nodes: vec![0],
+    });
+    let error = reject(&cert);
+    assert!(error.message.contains("不存在于当前环境"), "{error}");
+}
+
+#[test]
+fn a_conflict_rule_witness_without_a_certificate_instance_is_rejected() {
+    let env = env_from(
+        "two-rules",
+        r#"
+sort 公民
+pred 侵占 : 公民 → Prop
+pred 违法 : 公民 → Prop
+obj 张三 : 公民
+rule 甲规 :
+  params p : 公民
+  premise 侵占 p
+  conclude 违法 p
+  source text "甲法" locator "第一条"
+rule 乙规 :
+  params p : 公民
+  premise 侵占 p
+  conclude 违法 p
+  source text "乙法" locator "第一条"
+"#,
+    );
+    let node = rule_node_for(
+        &env,
+        "甲规",
+        atom("违法", "张三"),
+        vec![0],
+        vec![("p", constant("张三"))],
+    );
+    let mut cert = certificate(
+        vec![premise(atom("侵占", "张三"))],
+        vec![assumption_node(0), node],
+        Some(1),
+    );
+    cert.conflicts.push(Conflict {
+        left: atom("违法", "张三"),
+        right: atom("侵占", "张三"),
+        left_by: Provenance::Rules {
+            rules: vec!["乙规".to_owned()],
+        },
+        right_by: Provenance::Assumption,
+        resolution: Resolution::Unresolved {
+            reason: UnresolvedReason::NoPriority,
+        },
+    });
+    let error =
+        check(&env, &cert).expect_err("a listed rule must have a matching certificate instance");
+    assert!(error.message.contains("没有对应的规则实例节点"), "{error}");
+}
+
+#[test]
+fn a_gap_proposition_that_is_not_a_proposition_is_rejected() {
+    let mut cert = certificate(
+        Vec::new(),
+        vec![gap_node(CertExpr::Var { index: 0 })],
+        Some(0),
+    );
+    cert.open_obligations.push(OpenObligation {
+        id: "gap-0".to_owned(),
+        kind: ObligationKind::MissingPremise,
+        description: "前提未证明".to_owned(),
+        nodes: vec![0],
+    });
+    let error = reject(&cert);
+    assert!(error.message.contains("缺口命题不是命题"), "{error}");
 }

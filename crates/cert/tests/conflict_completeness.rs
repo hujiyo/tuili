@@ -8,12 +8,14 @@
 //! conflict out.
 
 use std_deduce_cert::{
-    check, check_display_projection, ApplicabilityBasis, ApplicabilityReason,
+    check, check_display_projection, Alternative, ApplicabilityBasis, ApplicabilityReason,
     ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate,
-    Conflict, EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, Provenance,
-    Resolution, ResolutionBasis, RuleApplicability, Side, Source, UnresolvedReason,
+    Conflict, EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, ObligationKind,
+    OpenObligation, Provenance, Resolution, ResolutionBasis, RuleApplicability, Side, Source,
+    UnresolvedReason,
 };
 use std_deduce_kernel::env::{DeclKind, Env};
+use std_deduce_kernel::{name, pretty::print_expr, Expr};
 use std_deduce_lang::Library;
 
 /// A universal fact, a strict contrary fact and two rules: `推定有罪` derives
@@ -237,11 +239,35 @@ fn binary(predicate: &str, left: &str, right: &str) -> CertExpr {
     app(app(constant(predicate), constant(left)), constant(right))
 }
 
-fn fact(proposition: CertExpr, identity: FactIdentity) -> Assumption {
+/// The declaration's provenance, converted to the certificate's source record.
+fn declared_sources(env: &Env, declaration: &str) -> Vec<Source> {
+    env.get(&name(declaration))
+        .expect("the declaration exists")
+        .sources
+        .iter()
+        .map(Source::from)
+        .collect()
+}
+
+/// A listed assumption. When the proposition matches a fact the environment
+/// registers, the recorded sources are copied from that registration; a
+/// session claim the environment does not register has an empty source list.
+fn fact(env: &Env, proposition: CertExpr, identity: FactIdentity) -> Assumption {
+    let recorded = Expr::from(&proposition);
+    let sources = env
+        .iter()
+        .filter_map(|decl| match &decl.kind {
+            DeclKind::Fact { .. } if print_expr(&decl.ty) == print_expr(&recorded) => {
+                Some(decl.sources.iter().map(Source::from).collect())
+            }
+            _ => None,
+        })
+        .next()
+        .unwrap_or_default();
     Assumption {
         proposition,
         identity,
-        sources: Vec::new(),
+        sources,
         label: None,
         occurred_at: Explicit::none(),
         occurred_in: Explicit::none(),
@@ -264,6 +290,7 @@ fn unscoped_applicability() -> Box<RuleApplicability> {
 }
 
 fn rule_node(
+    env: &Env,
     rule: &str,
     conclusion: CertExpr,
     premises: Vec<usize>,
@@ -283,12 +310,26 @@ fn rule_node(
                 value,
             })
             .collect(),
-        sources: Vec::new(),
+        sources: declared_sources(env, rule),
         applicability: unscoped_applicability(),
     }
 }
 
 fn certificate(assumptions: Vec<Assumption>, nodes: Vec<Node>, root: Option<usize>) -> Certificate {
+    let alternatives = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| match node {
+            Node::RuleApplication { conclusion, .. } | Node::AxiomInstance { conclusion, .. } => {
+                Some(Alternative {
+                    proposition: conclusion.clone(),
+                    witnesses: vec![id],
+                    truncated: false,
+                })
+            }
+            _ => None,
+        })
+        .collect();
     Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Unrecorded,
@@ -296,25 +337,42 @@ fn certificate(assumptions: Vec<Assumption>, nodes: Vec<Node>, root: Option<usiz
         interpretations: Vec::new(),
         nodes,
         root,
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
     }
 }
 
+/// Append a conflict and its one-to-one unresolved-conflict obligation.
+fn record_conflict(cert: &mut Certificate, conflict: Conflict) {
+    let index = cert.conflicts.len();
+    let unresolved = matches!(conflict.resolution, Resolution::Unresolved { .. });
+    cert.conflicts.push(conflict);
+    if unresolved {
+        cert.open_obligations.push(OpenObligation {
+            id: format!("conflict-{index}"),
+            kind: ObligationKind::UnresolvedConflict,
+            description: "冲突尚未裁决，需要人判断".to_owned(),
+            nodes: Vec::new(),
+        });
+    }
+}
+
 /// The strict layout shared by the fact-versus-conclusion fixtures:
 /// `[可疑 -> 有罪 -> 可罚]`, with the defeated side's own fact in the table.
-fn strict_nodes() -> Vec<Node> {
+fn strict_nodes(env: &Env) -> Vec<Node> {
     vec![
         assumption_node(0),
         rule_node(
+            env,
             "推定有罪",
             atom("有罪", "张三"),
             vec![0],
             vec![("p", constant("张三"))],
         ),
         rule_node(
+            env,
             "归责",
             atom("可罚", "张三"),
             vec![1],
@@ -323,10 +381,10 @@ fn strict_nodes() -> Vec<Node> {
     ]
 }
 
-fn strict_assumptions() -> Vec<Assumption> {
+fn strict_assumptions(env: &Env) -> Vec<Assumption> {
     vec![
-        fact(atom("可疑", "张三"), FactIdentity::UserAsserted),
-        fact(atom("无罪", "张三"), FactIdentity::Verified),
+        fact(env, atom("可疑", "张三"), FactIdentity::UserAsserted),
+        fact(env, atom("无罪", "张三"), FactIdentity::Verified),
     ]
 }
 
@@ -357,7 +415,7 @@ fn reject(cert: &Certificate, env: &Env) -> std_deduce_cert::CheckError {
 #[test]
 fn a_rule_conclusion_that_loses_to_a_strict_fact_must_record_the_conflict() {
     let env = env_from("conflict-completeness-strict", STRICT_THEORY);
-    let cert = certificate(strict_assumptions(), strict_nodes(), Some(1));
+    let cert = certificate(strict_assumptions(&env), strict_nodes(&env), Some(1));
     let error = reject(&cert, &env);
     assert_eq!(error.node, Some(1), "{error}");
     let message = &error.message;
@@ -373,7 +431,7 @@ fn a_rule_conclusion_that_loses_to_a_strict_fact_must_record_the_conflict() {
 #[test]
 fn a_recorded_strict_defeat_lets_the_root_through() {
     let env = env_from("conflict-completeness-strict-recorded", STRICT_THEORY);
-    let mut cert = certificate(strict_assumptions(), strict_nodes(), Some(2));
+    let mut cert = certificate(strict_assumptions(&env), strict_nodes(&env), Some(2));
     cert.conflicts.push(strict_defeat());
     let report = check(&env, &cert).expect("a correctly recorded defeat checks");
     assert!(report.root_proved);
@@ -386,8 +444,8 @@ fn a_recorded_strict_defeat_lets_the_root_through() {
 fn an_unrecorded_claim_against_a_rule_conclusion_is_rejected() {
     let env = env_from("conflict-completeness-claim", CLAIM_THEORY);
     let cert = certificate(
-        vec![fact(atom("可疑", "张三"), FactIdentity::UserAsserted)],
-        strict_nodes(),
+        vec![fact(&env, atom("可疑", "张三"), FactIdentity::UserAsserted)],
+        strict_nodes(&env),
         Some(1),
     );
     let error = reject(&cert, &env);
@@ -405,25 +463,28 @@ fn a_recorded_unresolved_claim_conflict_lets_the_root_through() {
     let env = env_from("conflict-completeness-claim-recorded", CLAIM_THEORY);
     let mut cert = certificate(
         vec![
-            fact(atom("可疑", "张三"), FactIdentity::UserAsserted),
-            fact(atom("无罪", "张三"), FactIdentity::UserAsserted),
+            fact(&env, atom("可疑", "张三"), FactIdentity::UserAsserted),
+            fact(&env, atom("无罪", "张三"), FactIdentity::UserAsserted),
         ],
-        strict_nodes(),
+        strict_nodes(&env),
         Some(2),
     );
-    cert.conflicts.push(Conflict {
-        left: atom("有罪", "张三"),
-        right: atom("无罪", "张三"),
-        left_by: Provenance::Rules {
-            rules: vec!["推定有罪".to_owned()],
-        },
-        right_by: Provenance::Assumption,
-        resolution: Resolution::Unresolved {
-            reason: UnresolvedReason::NonStrictFact {
-                identity: FactIdentity::UserAsserted,
+    record_conflict(
+        &mut cert,
+        Conflict {
+            left: atom("有罪", "张三"),
+            right: atom("无罪", "张三"),
+            left_by: Provenance::Rules {
+                rules: vec!["推定有罪".to_owned()],
+            },
+            right_by: Provenance::Assumption,
+            resolution: Resolution::Unresolved {
+                reason: UnresolvedReason::NonStrictFact {
+                    identity: FactIdentity::UserAsserted,
+                },
             },
         },
-    });
+    );
     let report = check(&env, &cert).expect("a correctly recorded unresolved conflict checks");
     assert!(report.root_proved);
 }
@@ -436,10 +497,10 @@ fn a_claim_conflict_recorded_as_defeated_is_rejected() {
     let env = env_from("conflict-completeness-claim-defeated", CLAIM_THEORY);
     let mut cert = certificate(
         vec![
-            fact(atom("可疑", "张三"), FactIdentity::UserAsserted),
-            fact(atom("无罪", "张三"), FactIdentity::UserAsserted),
+            fact(&env, atom("可疑", "张三"), FactIdentity::UserAsserted),
+            fact(&env, atom("无罪", "张三"), FactIdentity::UserAsserted),
         ],
-        strict_nodes(),
+        strict_nodes(&env),
         Some(2),
     );
     cert.conflicts.push(Conflict {
@@ -463,8 +524,17 @@ fn a_claim_conflict_recorded_as_defeated_is_rejected() {
 fn a_disputed_fact_does_not_reject_a_reachable_conclusion() {
     let env = env_from("conflict-completeness-disputed", DISPUTED_THEORY);
     let cert = certificate(
-        vec![fact(atom("可疑", "张三"), FactIdentity::UserAsserted)],
-        strict_nodes()[..2].to_vec(),
+        vec![fact(&env, atom("可疑", "张三"), FactIdentity::UserAsserted)],
+        vec![
+            assumption_node(0),
+            rule_node(
+                &env,
+                "推定有罪",
+                atom("有罪", "张三"),
+                vec![0],
+                vec![("p", constant("张三"))],
+            ),
+        ],
         Some(1),
     );
     check(&env, &cert).expect("a disputed fact takes part in no derivation");
@@ -477,12 +547,13 @@ fn an_unreachable_conflict_does_not_affect_the_root() {
     let env = env_from("conflict-completeness-unreachable", UNREACHABLE_THEORY);
     let cert = certificate(
         vec![
-            fact(atom("可疑", "张三"), FactIdentity::UserAsserted),
-            fact(atom("可疑", "李四"), FactIdentity::UserAsserted),
+            fact(&env, atom("可疑", "张三"), FactIdentity::UserAsserted),
+            fact(&env, atom("可疑", "李四"), FactIdentity::UserAsserted),
         ],
         vec![
             assumption_node(0),
             rule_node(
+                &env,
                 "推定有罪",
                 atom("有罪", "张三"),
                 vec![0],
@@ -490,6 +561,7 @@ fn an_unreachable_conflict_does_not_affect_the_root() {
             ),
             assumption_node(1),
             rule_node(
+                &env,
                 "推定有罪",
                 atom("有罪", "李四"),
                 vec![2],
@@ -507,10 +579,11 @@ fn an_unreachable_conflict_does_not_affect_the_root() {
 fn a_def_alias_is_read_before_judging_a_conflict() {
     let env = env_from("conflict-completeness-alias", ALIAS_THEORY);
     let cert = certificate(
-        vec![fact(atom("依据", "张三"), FactIdentity::UserAsserted)],
+        vec![fact(&env, atom("依据", "张三"), FactIdentity::UserAsserted)],
         vec![
             assumption_node(0),
             rule_node(
+                &env,
                 "否定配偶",
                 binary("非配偶", "张三", "李四"),
                 vec![0],
@@ -535,10 +608,11 @@ fn a_def_alias_is_read_before_judging_a_conflict() {
 fn a_unique_position_conflict_must_be_recorded() {
     let env = env_from("conflict-completeness-unique", UNIQUE_THEORY);
     let cert = certificate(
-        vec![fact(atom("是本案", "案"), FactIdentity::UserAsserted)],
+        vec![fact(&env, atom("是本案", "案"), FactIdentity::UserAsserted)],
         vec![
             assumption_node(0),
             rule_node(
+                &env,
                 "主张条例",
                 binary("应适用", "条例", "案"),
                 vec![0],
@@ -593,14 +667,14 @@ fn a_universal_instance_that_loses_to_a_strict_fact_must_record_the_conflict() {
 fn a_root_assumption_must_record_its_conflict() {
     let env = env_from("conflict-completeness-root-assumption", STRICT_THEORY);
     let cert = certificate(
-        vec![fact(atom("可疑", "张三"), FactIdentity::UserAsserted)],
+        vec![fact(&env, atom("可疑", "张三"), FactIdentity::UserAsserted)],
         vec![assumption_node(0)],
         Some(0),
     );
     // `可疑 张三` is no one's contrary, so this root is clean.
     check(&env, &cert).expect("an assumption with no contrary is a legal root");
     let contradicted = certificate(
-        vec![fact(atom("有罪", "张三"), FactIdentity::UserAsserted)],
+        vec![fact(&env, atom("有罪", "张三"), FactIdentity::UserAsserted)],
         vec![assumption_node(0)],
         Some(0),
     );
@@ -618,8 +692,8 @@ fn a_strict_fact_that_defeats_a_claim_is_accepted_when_recorded() {
     let env = env_from("conflict-completeness-strict-wins", STRICT_AND_CLAIM_THEORY);
     let mut cert = certificate(
         vec![
-            fact(atom("批准", "甲"), FactIdentity::Verified),
-            fact(atom("不批准", "甲"), FactIdentity::UserAsserted),
+            fact(&env, atom("批准", "甲"), FactIdentity::Verified),
+            fact(&env, atom("不批准", "甲"), FactIdentity::UserAsserted),
         ],
         vec![assumption_node(0)],
         Some(0),
@@ -647,8 +721,8 @@ fn two_strict_facts_must_record_an_unresolved_conflict() {
     let env = env_from("conflict-completeness-two-strict", TWO_STRICT_THEORY);
     let cert = certificate(
         vec![
-            fact(atom("批准", "甲"), FactIdentity::Verified),
-            fact(atom("不批准", "甲"), FactIdentity::Verified),
+            fact(&env, atom("批准", "甲"), FactIdentity::Verified),
+            fact(&env, atom("不批准", "甲"), FactIdentity::Verified),
         ],
         vec![assumption_node(0)],
         Some(0),
@@ -673,21 +747,24 @@ fn a_recorded_unresolved_conflict_between_two_strict_facts_passes() {
     );
     let mut cert = certificate(
         vec![
-            fact(atom("批准", "甲"), FactIdentity::Verified),
-            fact(atom("不批准", "甲"), FactIdentity::Verified),
+            fact(&env, atom("批准", "甲"), FactIdentity::Verified),
+            fact(&env, atom("不批准", "甲"), FactIdentity::Verified),
         ],
         vec![assumption_node(0)],
         Some(0),
     );
-    cert.conflicts.push(Conflict {
-        left: atom("批准", "甲"),
-        right: atom("不批准", "甲"),
-        left_by: Provenance::Assumption,
-        right_by: Provenance::Assumption,
-        resolution: Resolution::Unresolved {
-            reason: UnresolvedReason::ConflictingAssumptions,
+    record_conflict(
+        &mut cert,
+        Conflict {
+            left: atom("批准", "甲"),
+            right: atom("不批准", "甲"),
+            left_by: Provenance::Assumption,
+            right_by: Provenance::Assumption,
+            resolution: Resolution::Unresolved {
+                reason: UnresolvedReason::ConflictingAssumptions,
+            },
         },
-    });
+    );
     let report = check(&env, &cert).expect("an honest standoff is a valid certificate");
     assert!(
         report.root_proved,
@@ -710,8 +787,8 @@ fn a_recorded_defeat_between_two_strict_facts_is_rejected() {
     let env = env_from("conflict-completeness-two-strict-defeat", TWO_STRICT_THEORY);
     let mut cert = certificate(
         vec![
-            fact(atom("批准", "甲"), FactIdentity::Verified),
-            fact(atom("不批准", "甲"), FactIdentity::Verified),
+            fact(&env, atom("批准", "甲"), FactIdentity::Verified),
+            fact(&env, atom("不批准", "甲"), FactIdentity::Verified),
         ],
         vec![assumption_node(0)],
         Some(0),
@@ -738,7 +815,7 @@ fn a_recorded_defeat_between_two_strict_facts_is_rejected() {
 #[test]
 fn the_display_projection_is_not_certificate_validity() {
     let env = env_from("conflict-completeness-projection", STRICT_THEORY);
-    let cert = certificate(strict_assumptions(), strict_nodes(), Some(1));
+    let cert = certificate(strict_assumptions(&env), strict_nodes(&env), Some(1));
     let error = reject(&cert, &env);
     assert!(error.message.contains("没有记录该冲突"), "{error}");
     let projection = check_display_projection(&env, &cert)

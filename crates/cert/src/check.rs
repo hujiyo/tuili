@@ -51,9 +51,10 @@
 //!   so an η-variant cannot bypass the root membership check. A group marked as
 //!   truncated must record exactly the per-conclusion bound; a group not marked
 //!   truncated must stay within the bound. The root, when it is a derivation
-//!   step, must appear among the witnesses of its own conclusion. Groups are
-//!   optional for a hand-written certificate, but a listed group is
-//!   authoritative and an inconsistent one is rejected.
+//!   step, must appear among the witnesses of its own conclusion. Every
+//!   derivation step must appear in the witness group of its own conclusion; a
+//!   group marked `truncated` is the only allowed omission, and the check stays
+//!   inside the certificate instead of re-searching the environment.
 //! * The bindings name only rule parameters, bind each parameter exactly once
 //!   and are closed terms.
 //! * Instantiating the rule's premises with those bindings yields exactly the
@@ -132,12 +133,18 @@
 //! environment. That is the intended direction: refuse a false green rather
 //! than certify an omitted blocker.
 //!
-//! Open obligations are otherwise reported, not judged: they set
-//! [`CheckReport::requires_human`] and leave `root_proved` alone. The exception
-//! is the `open_concept` obligation, which is derived data rather than a note.
-//! It is recomputed from the environment's `open` markers and the proof graph
-//! reachable from the root ([`crate::open::dependency`]), and a certificate that
-//! records a different one — or none, or several — is rejected. A rule step
+//! Open obligations that can be recomputed are matched one-to-one against the
+//! certificate's nodes and recorded conflicts: each gap node carries a
+//! `missing_premise` obligation `gap-{node}`, each unresolved conflict carries
+//! an `unresolved_conflict` obligation `conflict-{index}`, and the
+//! case-local-extension marker is the only accepted `needs_human_determination`
+//! id, whose listed nodes must be rule applications. A `missing_source` or
+//! `other` obligation, or any other `needs_human_determination` id, cannot be
+//! recomputed and is refused. The `open_concept` obligation is derived data
+//! rather than a note. It is recomputed from the environment's `open` markers
+//! and the proof graph reachable from the root ([`crate::open::dependency`]),
+//! and a certificate that records a different one — or none, or several — is
+//! rejected. A rule step
 //! concluding an open concept (`重大`, `情节严重`), a universal instance of it or
 //! a root that is such a predicate depends on a human judgement; the certificate
 //! must not report it as unconditional. An `interpretation_application` that
@@ -240,19 +247,18 @@
 //!
 //! ## What is not checked here
 //!
-//! The rule instances named by a conflict's `left_by` / `right_by` are not
-//! re-derived: the certificate lists rule names, not instances, so the checker
-//! verifies that each name is an environment rule, that no side repeats one,
-//! that the rule's conclusion head agrees with the conflict proposition when
-//! both are concrete, and that an assumption side's proposition is in the
-//! certificate's assumption table, but a rule that can conclude that predicate
-//! is trusted to be the actual instance. Conflicts between two conclusions
-//! with no environment fact involved — for example two rule conclusions
-//! contradicting each other — are not reconstructed: only a recorded one is
-//! validated. Citations are compared as data, and their legal effect is not
-//! judged. Open obligations other than the
-//! `open_concept` one do not fail the check; they set `requires_human`. The
-//! `open_concept` obligation is recomputed instead, as described above.
+//! Conflicts between two conclusions with no environment fact involved — for
+//! example two rule conclusions contradicting each other — are not
+//! reconstructed: only a recorded one is validated. Citations are compared as
+//! data, and their legal effect is not judged. The certificate's `metadata`
+//! (`generated_at`, `tool`, `tool_version`), an assumption's `label` and a
+//! gap's `note` are display metadata: they are never compared against the
+//! environment or the proof graph, and editing them does not fail the check.
+//! The `open_concept`, `missing_premise` and `unresolved_conflict` obligations
+//! are recomputed, and the case-local-extension `needs_human_determination`
+//! obligation is checked against its listed rule-application nodes; a
+//! `missing_source` or `other` obligation, or any other
+//! `needs_human_determination` id, cannot be recomputed and is refused.
 //! Whether the root is proved depends only on the
 //! conflicts the root takes part in; a conflict elsewhere is validated but does
 //! not change `root_proved`.
@@ -771,7 +777,7 @@ fn check_with(
             guards,
             choices,
             applicability,
-            ..
+            sources,
         } = node
         else {
             continue;
@@ -783,6 +789,13 @@ fn check_with(
         let DeclKind::Rule(r) = &decl.kind else {
             return Err(CheckError::at(id, format!("`{rule}` 不是规则")));
         };
+
+        // The recorded sources are the rule declaration's provenance, not free
+        // text: compare every field with the environment's registration, and
+        // allow neither an added nor a dropped source.
+        compare_sources(&decl.sources, sources, |message| {
+            CheckError::at(id, format!("规则 `{rule}` 的来源（sources）：{message}"))
+        })?;
 
         if premises.len() != r.premises.len() {
             return Err(CheckError::at(
@@ -1192,11 +1205,20 @@ fn check_with(
         let Node::Gap {
             proposition,
             candidates,
+            axiom_candidates,
             ..
         } = node
         else {
             continue;
         };
+        // The gap proposition is still a proposition the certificate states:
+        // it is type-checked against the kernel like every other node
+        // proposition, so a free rewrite that leaves the proposition sort is
+        // rejected at the logical layer even when the gap has no target to
+        // bind against.
+        kernel_check::check(env, &Ctx::new(), &Expr::from(proposition), &Expr::Sort(0))
+            .map_err(|error| CheckError::at(id, format!("缺口命题不是命题：{error}")))?;
+        validate_gap_axiom_candidates(env, id, axiom_candidates)?;
         for (index, candidate) in candidates.iter().enumerate() {
             validate_candidate_applicability(
                 env,
@@ -1205,6 +1227,7 @@ fn check_with(
                 proposition,
                 candidate,
                 &fact_occurrences,
+                &proved,
             )
             .map_err(|message| CheckError::at(id, message))?;
         }
@@ -1249,6 +1272,7 @@ fn check_with(
     // node list or description, so an open concept can never be certified as
     // an unconditional conclusion by deleting one obligation.
     validate_open_concept_obligations(env, cert)?;
+    validate_obligation_kinds(cert)?;
 
     let root_proved = cert
         .root
@@ -2134,6 +2158,7 @@ fn validate_assumptions(
         let certificate_identity = std_deduce_kernel::FactIdentity::from(&entry.identity);
         let mut found = false;
         let mut mismatched = None;
+        let mut matched: Vec<&EnvironmentFact> = Vec::new();
         for fact in facts {
             let same = fact.key == proposition_key
                 || convertible(env, &Ctx::new(), &fact.proposition, &proposition).map_err(
@@ -2152,6 +2177,7 @@ fn validate_assumptions(
                 mismatched = Some(FactIdentity::from(&fact.identity));
                 break;
             }
+            matched.push(fact);
         }
         if let Some(registered) = mismatched {
             return Err(fail(format!(
@@ -2167,6 +2193,31 @@ fn validate_assumptions(
                  严格身份必须来自已加载的事实声明",
                 entry.identity.label_zh()
             )));
+        }
+        // The recorded sources are the registered fact's provenance, not free
+        // text: when the proposition matches an environment registration, the
+        // count, order and every source field must equal that registration's
+        // sources. One proposition may be registered by more than one fact; the
+        // recorded citation must match one of those registrations, namely the
+        // fact the derivation relied on. A session fact the environment does not
+        // register has no baseline to recompute against, so its citation is
+        // session input.
+        if !matched.is_empty() {
+            let mut mismatch: Option<CheckError> = None;
+            for fact in &matched {
+                match compare_sources(&fact.sources, &entry.sources, |message| {
+                    fail(format!("来源（sources）与环境登记的事实不一致：{message}"))
+                }) {
+                    Ok(()) => {
+                        mismatch = None;
+                        break;
+                    }
+                    Err(error) => mismatch = Some(error),
+                }
+            }
+            if let Some(error) = mismatch {
+                return Err(error);
+            }
         }
     }
     Ok(())
@@ -2631,6 +2682,7 @@ fn validate_candidate_applicability(
     proposition: &CertExpr,
     candidate: &crate::model::GapCandidate,
     occurrences: &BTreeMap<String, Vec<OccurrenceRecord>>,
+    proved: &BTreeMap<String, Expr>,
 ) -> Result<(), String> {
     let rule = escape_control(&candidate.rule);
     let Some(declaration) = env.get(&candidate.rule) else {
@@ -2641,6 +2693,16 @@ fn validate_candidate_applicability(
     };
     let place = format!("缺口节点的第 {} 个候选规则 `{rule}`", index + 1);
     let recorded = &candidate.applicability;
+
+    // The candidate's recorded sources are the rule declaration's provenance,
+    // compared field by field, the same as a fired rule application.
+    compare_sources(&declared.sources, &candidate.sources, |message| {
+        CheckError {
+            node: None,
+            message: format!("{place}的来源（sources）：{message}"),
+        }
+    })
+    .map_err(|error| error.message)?;
 
     let mut binding: BTreeMap<&str, Expr> = BTreeMap::new();
     for entry in &candidate.bindings {
@@ -2822,14 +2884,37 @@ fn validate_candidate_applicability(
             candidate.missing.len() - missing_index
         ));
     }
-    // The optional branch labels must be exactly the ones the merge above
-    // implies. A present label array is validated in full; an omitted one
-    // (hand-written certificate) is allowed, and the renderer then falls back
-    // to the flat missing list.
-    if !candidate.missing_branches.is_empty() && candidate.missing_branches != expected_labels {
+    // The branch labels must be exactly the ones the merge above implies,
+    // including an empty list when no failing disjunctive branch is recorded:
+    // clearing the labels of a candidate that does have missing branches must
+    // not pass.
+    if candidate.missing_branches != expected_labels {
         return Err(format!(
-            "{place}：缺失前提的分支标注与规则声明不一致（应为 {:?}，记录为 {:?}）",
+            "{place}：缺失前提的分支标注（missing_branches）与规则声明不一致（应为 {:?}，记录为 {:?}）",
             expected_labels, candidate.missing_branches
+        ));
+    }
+
+    // The `blocked_by` set is recomputed from the rule's declared `unless`
+    // conditions, closed by the candidate's bindings and matched against the
+    // propositions the certificate proves or the environment registers. A
+    // blocker the certificate drops, or one it invents, is rejected.
+    let mut expected_blocked: BTreeSet<String> = BTreeSet::new();
+    for unless in &declared.unlesses {
+        let closed = close_pattern(&declared.open_unless_text(unless), &binding);
+        if proved_contains(env, proved, &closed)? {
+            expected_blocked.insert(key(env, &closed)?);
+        }
+    }
+    let mut recorded_blocked: BTreeSet<String> = BTreeSet::new();
+    for blocker in &candidate.blocked_by {
+        recorded_blocked.insert(key(env, &Expr::from(blocker))?);
+    }
+    if expected_blocked != recorded_blocked {
+        return Err(format!(
+            "{place}：阻断条件集合（blocked_by）与重算结果不一致（重算为 {} 条，记录为 {} 条）",
+            expected_blocked.len(),
+            recorded_blocked.len()
         ));
     }
 
@@ -2859,6 +2944,117 @@ fn validate_candidate_applicability(
     }
     let expected = crate::applicability::judge(&declaration.scope, &anchor);
     compare_applicability_record(&place, recorded, &expected)
+}
+
+/// Validate the universal-fact candidates a gap lists.
+///
+/// Each candidate names a declaration that really exists in the environment,
+/// asserts a proposition and seeds a derivation. Its bindings, when present,
+/// match the declaration's named binders by name, every value is closed, and
+/// when the bindings cover every binder the kernel checks each value against
+/// its domain and the instantiated body is a closed proposition. A candidate
+/// the reasoner refused because the match left a binder open records an empty
+/// binding list, which is accepted; an invented axiom name, a duplicated or
+/// misnamed binder, or an open value is rejected. A refused candidate whose
+/// body does not unify with the gap proposition still records its own `problem`
+/// text, so its conclusion is not required to match the gap proposition here.
+fn validate_gap_axiom_candidates(
+    env: &Env,
+    id: NodeId,
+    candidates: &[crate::model::GapAxiomCandidate],
+) -> Result<(), CheckError> {
+    for (index, candidate) in candidates.iter().enumerate() {
+        let place = format!(
+            "缺口节点 {id} 的第 {} 个公理候选 `{}`",
+            index + 1,
+            escape_control(&candidate.axiom)
+        );
+        let Some(decl) = env.get(&candidate.axiom) else {
+            return Err(CheckError::at(
+                id,
+                format!("{place}：该公理不存在于当前环境"),
+            ));
+        };
+        let DeclKind::Fact { identity } = &decl.kind else {
+            return Err(CheckError::at(
+                id,
+                format!("{place}：不是断言命题的事实声明"),
+            ));
+        };
+        if !identity.seeds_derivation() {
+            return Err(CheckError::at(
+                id,
+                format!(
+                    "{place}：登记为「{}」，断言的是对方的主张，不能作为公理候选",
+                    identity.label_zh()
+                ),
+            ));
+        }
+        let Some((variables, body)) = named_binders(env, &decl.ty)
+            .map_err(|error| CheckError::at(id, format!("{place}：无法解析类型：{error}")))?
+        else {
+            return Err(CheckError::at(
+                id,
+                format!("{place}：类型不是带命名绑定变量的全称命题"),
+            ));
+        };
+        if candidate.bindings.len() > variables.len() {
+            return Err(CheckError::at(
+                id,
+                format!(
+                    "{place}：有 {} 个绑定变量，记录了 {} 个绑定",
+                    variables.len(),
+                    candidate.bindings.len()
+                ),
+            ));
+        }
+        let mut values: Vec<Option<Expr>> = vec![None; variables.len()];
+        for entry in &candidate.bindings {
+            let Some(position) = variables
+                .iter()
+                .position(|variable| variable.as_ref() == entry.parameter)
+            else {
+                return Err(CheckError::at(
+                    id,
+                    format!(
+                        "{place}：绑定参数 `{}` 不是该公理的绑定变量",
+                        entry.parameter
+                    ),
+                ));
+            };
+            if values[position].is_some() {
+                return Err(CheckError::at(
+                    id,
+                    format!("{place}：绑定变量 `{}` 被重复绑定", entry.parameter),
+                ));
+            }
+            let value = Expr::from(&entry.value);
+            if !is_closed(&value) {
+                return Err(CheckError::at(
+                    id,
+                    format!("{place}：绑定变量 `{}` 的取值不是闭合项", entry.parameter),
+                ));
+            }
+            values[position] = Some(value);
+        }
+        // A refused trial that could not cover every binder records an empty
+        // binding list; a complete binding list is kernel-checked the same
+        // way an `axiom_instance` node would be.
+        if let Some(ordered) = values.into_iter().collect::<Option<Vec<Expr>>>() {
+            let applied = Expr::apps(Expr::constant(&candidate.axiom), ordered.iter().cloned());
+            let expected = instantiate_telescope(&body, &ordered);
+            kernel_check::check(env, &Ctx::new(), &applied, &expected).map_err(|error| {
+                CheckError::at(id, format!("{place}：绑定值不满足公理的参数类型：{error}"))
+            })?;
+            if !is_closed(&expected) {
+                return Err(CheckError::at(
+                    id,
+                    format!("{place}：实例化后的结论不是闭合命题（绑定不足或发生变量捕获）"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How strictly a rule instance's guard records are judged.
@@ -3539,6 +3735,129 @@ fn validate_open_concept_obligations(env: &Env, cert: &Certificate) -> Result<()
     }
 }
 
+/// Recompute the certificate's non-`open_concept` obligations and compare
+/// them with what the certificate records.
+///
+/// A `missing_premise` obligation follows one-to-one from the gap nodes: one
+/// per gap, id `gap-{node}`, nodes `[node]`. An `unresolved_conflict`
+/// obligation follows one-to-one from the unresolved conflicts: one per
+/// unresolved conflict, id `conflict-{index}`, nodes empty. A
+/// `needs_human_determination` obligation is accepted only for the
+/// case-local-extension marker, and every node it lists must be a rule
+/// application. A `missing_source` or `other` obligation, or a
+/// `needs_human_determination` obligation under any other id, describes an
+/// item the checker cannot recompute from the certificate alone; such a
+/// record is refused rather than trusted as `requires_human`.
+fn validate_obligation_kinds(cert: &Certificate) -> Result<(), CheckError> {
+    let mut expected_premise: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
+    for (id, node) in cert.nodes.iter().enumerate() {
+        if matches!(node, Node::Gap { .. }) {
+            expected_premise.insert(format!("gap-{id}"), vec![id]);
+        }
+    }
+    let mut expected_unresolved: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
+    for (index, conflict) in cert.conflicts.iter().enumerate() {
+        if matches!(conflict.resolution, Resolution::Unresolved { .. }) {
+            expected_unresolved.insert(format!("conflict-{index}"), Vec::new());
+        }
+    }
+
+    let mut recorded_premise: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
+    let mut recorded_unresolved: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
+
+    for obligation in &cert.open_obligations {
+        match obligation.kind {
+            ObligationKind::OpenConcept => {
+                // Validated by `validate_open_concept_obligations`.
+            }
+            ObligationKind::MissingPremise => {
+                recorded_premise.insert(obligation.id.clone(), obligation.nodes.clone());
+            }
+            ObligationKind::UnresolvedConflict => {
+                recorded_unresolved.insert(obligation.id.clone(), obligation.nodes.clone());
+            }
+            ObligationKind::NeedsHumanDetermination => {
+                if obligation.id != crate::LOCAL_EXTENSION_OBLIGATION_ID {
+                    return Err(CheckError {
+                        node: None,
+                        message: format!(
+                            "义务 `{}`：`needs_human_determination` 只允许用于案件本地扩展标记；\
+                             其他需人判断事项无法由证书与环境重算，不能仅凭该标记通过校验",
+                            escape_control(&obligation.id)
+                        ),
+                    });
+                }
+                for node in &obligation.nodes {
+                    let Some(recorded) = cert.nodes.get(*node) else {
+                        return Err(CheckError::at(
+                            *node,
+                            format!("本地扩展义务引用了不存在的节点 {node}"),
+                        ));
+                    };
+                    if !matches!(recorded, Node::RuleApplication { .. }) {
+                        return Err(CheckError::at(
+                            *node,
+                            format!("本地扩展义务列出的节点 {node} 不是规则应用节点"),
+                        ));
+                    }
+                }
+            }
+            ObligationKind::MissingSource | ObligationKind::Other => {
+                return Err(CheckError {
+                    node: None,
+                    message: format!(
+                        "义务 `{}`：类型 `{:?}` 无法由环境与证书节点重算，\
+                         不能作为可通过校验的证书义务",
+                        escape_control(&obligation.id),
+                        obligation.kind
+                    ),
+                });
+            }
+        }
+    }
+
+    compare_obligation_set("缺少前提", &expected_premise, &recorded_premise)?;
+    compare_obligation_set("冲突未决", &expected_unresolved, &recorded_unresolved)?;
+    Ok(())
+}
+
+/// Compare one recomputed obligation set with the recorded one: the ids and
+/// their node lists must match bijectively.
+fn compare_obligation_set(
+    label: &str,
+    expected: &BTreeMap<String, Vec<NodeId>>,
+    recorded: &BTreeMap<String, Vec<NodeId>>,
+) -> Result<(), CheckError> {
+    for id in expected.keys() {
+        if !recorded.contains_key(id) {
+            return Err(CheckError {
+                node: None,
+                message: format!(
+                    "证书缺少{label}义务 `{id}`：按证书节点与冲突记录重算应有该义务；删掉义务会把未决事项伪装成已解决"
+                ),
+            });
+        }
+    }
+    for (id, nodes) in recorded {
+        let Some(expected_nodes) = expected.get(id) else {
+            return Err(CheckError {
+                node: None,
+                message: format!("证书记录了重算不产生的{label}义务 `{id}`：义务不能手工添加"),
+            });
+        };
+        if expected_nodes != nodes {
+            return Err(CheckError {
+                node: None,
+                message: format!(
+                    "{label}义务 `{id}` 的节点列表与重算结果不一致（记录 {:?}，重算 {:?}）",
+                    nodes, expected_nodes
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// One environment fact, with the normalized proposition and its comparison key.
 struct EnvironmentFact {
     name: String,
@@ -3549,6 +3868,9 @@ struct EnvironmentFact {
     occurred_at: Option<String>,
     /// The `occurred_in` the declaration records, if any.
     occurred_in: Option<String>,
+    /// The declaration's provenance sources, compared field by field with the
+    /// assumption's recorded `sources` when the proposition matches.
+    sources: Vec<std_deduce_kernel::env::SourceRef>,
 }
 
 /// Every environment declaration that registers a proposition as a fact.
@@ -3587,6 +3909,7 @@ fn environment_facts(env: &Env) -> Result<Vec<EnvironmentFact>, CheckError> {
             identity: *identity,
             occurred_at: decl.occurred_at.clone(),
             occurred_in: decl.occurred_in.clone(),
+            sources: decl.sources.clone(),
         });
     }
     Ok(facts)
@@ -3610,10 +3933,14 @@ fn environment_facts(env: &Env) -> Result<Vec<EnvironmentFact>, CheckError> {
 /// The root, when it is a derivation step, must be listed among the witnesses
 /// of its own conclusion.
 ///
-/// The table does not have to list every derivation node: a certificate
-/// without a witness table is still checked node by node. A listed group,
-/// however, is authoritative: a step it names is accepted only under the
-/// checks above, and a root whose conclusion has a group must be in it.
+/// The table is complete within the certificate: every derivation step
+/// (`rule_application` or `axiom_instance`) must appear in the witness group
+/// of its own conclusion. A group marked `truncated` is the only allowed
+/// omission; an untruncated group that drops a step, or a conclusion with no
+/// group at all, is rejected. The check stays inside the certificate: it does
+/// not re-search the environment for other witnesses. A listed group is
+/// authoritative: a step it names is accepted only under the checks above,
+/// and a root whose conclusion has a group must be in it.
 fn validate_alternatives(env: &Env, cert: &Certificate) -> Result<(), CheckError> {
     let mut group_props: Vec<(usize, Expr)> = Vec::new();
     for (index, group) in cert.alternatives.iter().enumerate() {
@@ -3799,6 +4126,54 @@ fn validate_alternatives(env: &Env, cert: &Certificate) -> Result<(), CheckError
             }
         }
     }
+
+    // Certificate-internal completeness: every derivation step must appear in
+    // the witness group of its own conclusion. A group marked `truncated` is
+    // the only allowed omission: it records that more witnesses exist than the
+    // bound carries. Clearing the table, dropping a step from its untruncated
+    // group, or leaving a group out for a derived conclusion is rejected. This
+    // checks only coverage inside the certificate; it does not re-search the
+    // environment for other witnesses.
+    let mut groups: BTreeMap<String, (bool, &[NodeId])> = BTreeMap::new();
+    for group in &cert.alternatives {
+        let proposition = Expr::from(&group.proposition);
+        let key = key(env, &proposition).map_err(|message| CheckError {
+            node: None,
+            message,
+        })?;
+        groups.insert(key, (group.truncated, &group.witnesses));
+    }
+    for (id, node) in cert.nodes.iter().enumerate() {
+        let Some(conclusion) = node_prop(cert, node) else {
+            continue;
+        };
+        if witness_identity(node).is_none() {
+            continue;
+        }
+        let conclusion_expr = Expr::from(conclusion);
+        let conclusion_key =
+            key(env, &conclusion_expr).map_err(|message| CheckError::at(id, message))?;
+        let Some((truncated, witnesses)) = groups.get(&conclusion_key) else {
+            return Err(CheckError::at(
+                id,
+                format!(
+                    "推导节点 {id} 证明了「{}」，但见证表中没有该结论对应的见证组：\
+                     证书内完备性要求每个推导节点都列入其结论的见证组",
+                    print_expr(&conclusion_expr)
+                ),
+            ));
+        };
+        if !truncated && !witnesses.contains(&id) {
+            return Err(CheckError::at(
+                id,
+                format!(
+                    "推导节点 {id} 证明了「{}」，但未列入其结论的见证组（该组未标记截断）：\
+                     删减见证节点不允许",
+                    print_expr(&conclusion_expr)
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -3947,8 +4322,12 @@ fn is_strict(identity: FactIdentity) -> bool {
 /// * an assumption side's proposition must occur in the certificate's
 ///   assumption table, compared as a `CertExpr` and independent of order.
 ///
-/// The rule instances themselves are still not re-derived: the certificate
-/// lists names, not instances.
+/// When the certificate records a derivation step for the side's proposition,
+/// each listed rule must be one of those steps: the rule name and the step's
+/// recorded conclusion must agree, so a rule that was never the instance on
+/// this side is rejected. A conflict recorded without its proof steps has no
+/// node to re-derive from, so the environment head check above is the
+/// available judgement.
 fn validate_provenance(
     env: &Env,
     cert: &Certificate,
@@ -4046,6 +4425,47 @@ fn validate_provenance(
                         )));
                     }
                 }
+                // Re-derive the instance inside the certificate: when the
+                // certificate records a derivation step for this proposition,
+                // each listed rule must be one of those steps, so matching only
+                // the environment rule's conclusion head cannot accept a rule
+                // that was never the instance on this side. A conflict recorded
+                // without its proof steps has no node to re-derive from, so the
+                // environment head check above is the available judgement. An
+                // empty list records that the witnesses could not be rebuilt.
+                let mut instance_rules: BTreeSet<&str> = BTreeSet::new();
+                let mut any_step_for_proposition = false;
+                for node in &cert.nodes {
+                    let Some(conclusion) = node_prop(cert, node) else {
+                        continue;
+                    };
+                    let same =
+                        convertible(env, &Ctx::new(), &Expr::from(conclusion), &proposition_expr)
+                            .map_err(|error| {
+                            fail(format!("无法判定{label}侧规则节点结论是否等价：{error}"))
+                        })?;
+                    if !same {
+                        continue;
+                    }
+                    any_step_for_proposition = true;
+                    if let Node::RuleApplication {
+                        rule: node_rule, ..
+                    } = node
+                    {
+                        instance_rules.insert(node_rule.as_str());
+                    }
+                }
+                if any_step_for_proposition {
+                    for rule in rules {
+                        if !instance_rules.contains(rule.as_str()) {
+                            return Err(fail(format!(
+                                "{label}侧规则见证 `{rule}` 在证书中没有对应的规则实例节点推出「{}」：\
+                                 规则实例必须能从证书节点重导（规则名、绑定与结论一致）",
+                                print_expr(&proposition_expr)
+                            )));
+                        }
+                    }
+                }
             }
             Provenance::Axiom { axiom } => {
                 // A universal elimination is a derivation, so it cannot also be
@@ -4131,6 +4551,44 @@ fn validate_provenance(
                     return Err(fail(format!(
                         "全称公理 `{axiom}` 的命题体头是 `{axiom_head}`，\
                          而{label}侧冲突命题的头是 `{proposition_head}`"
+                    )));
+                }
+                // When the certificate records a derivation step for this
+                // proposition, the named universal instance must appear as an
+                // `axiom_instance` node concluding it, so a forged axiom name
+                // cannot stand on the head match alone. A conflict recorded
+                // without its proof steps is judged at the environment level.
+                let mut instance_found = false;
+                let mut any_step_for_proposition = false;
+                for node in &cert.nodes {
+                    let Some(conclusion) = node_prop(cert, node) else {
+                        continue;
+                    };
+                    let same =
+                        convertible(env, &Ctx::new(), &Expr::from(conclusion), &proposition_expr)
+                            .map_err(|error| {
+                            fail(format!(
+                                "无法判定{label}侧公理实例节点结论是否等价：{error}"
+                            ))
+                        })?;
+                    if !same {
+                        continue;
+                    }
+                    any_step_for_proposition = true;
+                    if let Node::AxiomInstance {
+                        axiom: node_axiom, ..
+                    } = node
+                    {
+                        if node_axiom == axiom {
+                            instance_found = true;
+                        }
+                    }
+                }
+                if any_step_for_proposition && !instance_found {
+                    return Err(fail(format!(
+                        "{label}侧公理见证 `{axiom}` 在证书中没有对应的公理实例节点推出「{}」：\
+                         公理实例必须能从证书节点重导",
+                        print_expr(&proposition_expr)
                     )));
                 }
             }

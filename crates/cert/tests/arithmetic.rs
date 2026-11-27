@@ -7,12 +7,12 @@
 //! `crates/cli/tests/arithmetic.rs`.
 
 use std_deduce_cert::{
-    check, expression_key, kernel_proof, ApplicabilityBasis, ApplicabilityReason,
+    check, expression_key, kernel_proof, Alternative, ApplicabilityBasis, ApplicabilityReason,
     ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate,
     EnvironmentIdentity, EnvironmentRecord, Explicit, FactIdentity, FormatVersion, Node,
-    RuleApplicability,
+    RuleApplicability, Source,
 };
-use std_deduce_kernel::Env;
+use std_deduce_kernel::{name, Env};
 use std_deduce_lang::Library;
 
 /// The rule that adds two amounts. `a + b` is the built-in `add`. The second
@@ -45,6 +45,35 @@ fn env() -> Env {
         .load("cert-arithmetic", THEORY)
         .expect("test theory loads");
     library.env
+}
+
+/// The declaration's provenance, converted to the certificate's source record.
+fn declared_sources(rule: &str) -> Vec<Source> {
+    env()
+        .get(&name(rule))
+        .expect("the declaration exists")
+        .sources
+        .iter()
+        .map(Source::from)
+        .collect()
+}
+
+/// One witness group for a derivation node's own conclusion.
+fn witness_groups(nodes: &[Node]) -> Vec<Alternative> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| match node {
+            Node::RuleApplication { conclusion, .. } | Node::AxiomInstance { conclusion, .. } => {
+                Some(Alternative {
+                    proposition: conclusion.clone(),
+                    witnesses: vec![id],
+                    truncated: false,
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn constant(name: &str) -> CertExpr {
@@ -120,7 +149,7 @@ fn rule_node(conclusion: CertExpr, computed: Option<CertExpr>) -> Node {
             ("a", num(3000)),
             ("b", num(2000)),
         ]),
-        sources: Vec::new(),
+        sources: declared_sources("赔偿合计"),
         applicability: unscoped_applicability(),
     }
 }
@@ -144,18 +173,20 @@ fn certificate(node: Node) -> Certificate {
 }
 
 fn certificate_with(assumptions: Vec<Assumption>, node: Node) -> Certificate {
+    let nodes = vec![
+        Node::Assumption { assumption: 0 },
+        Node::Assumption { assumption: 1 },
+        node,
+    ];
+    let alternatives = witness_groups(&nodes);
     Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Recorded(EnvironmentRecord::empty()),
         assumptions,
         interpretations: Vec::new(),
-        nodes: vec![
-            Node::Assumption { assumption: 0 },
-            Node::Assumption { assumption: 1 },
-            node,
-        ],
+        nodes,
         root: Some(2),
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
@@ -251,7 +282,7 @@ fn recorded_bindings_must_match_the_cited_premises() {
             ("a", num(4000)),
             ("b", num(2000)),
         ]),
-        sources: Vec::new(),
+        sources: declared_sources("赔偿合计"),
         applicability: unscoped_applicability(),
     };
     let cert = certificate(node);
@@ -294,17 +325,19 @@ fn a_step_without_arithmetic_may_omit_the_computed_form() {
         computed: None,
         premises: vec![0],
         bindings: bindings(vec![("p", constant("甲")), ("x", num(5000))]),
-        sources: Vec::new(),
+        sources: declared_sources("账单合计"),
         applicability: unscoped_applicability(),
     };
+    let nodes = vec![Node::Assumption { assumption: 0 }, node];
+    let alternatives = witness_groups(&nodes);
     let cert = Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Recorded(EnvironmentRecord::empty()),
         assumptions: vec![assumption(amount("账单", 5000))],
         interpretations: Vec::new(),
-        nodes: vec![Node::Assumption { assumption: 0 }, node],
+        nodes,
         root: Some(1),
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
@@ -391,7 +424,7 @@ fn a_rule_step_without_arithmetic_records_no_computed_field() {
             ("a", num(3000)),
             ("b", num(2000)),
         ]),
-        sources: Vec::new(),
+        sources: declared_sources("赔偿合计"),
         applicability: unscoped_applicability(),
     });
     let json = cert.to_json().expect("the certificate serializes");
@@ -418,7 +451,7 @@ fn an_overflowing_computed_step_is_rejected_instead_of_wrapping() {
             ("a", num(i64::MAX)),
             ("b", num(1)),
         ]),
-        sources: Vec::new(),
+        sources: declared_sources("赔偿合计"),
         applicability: unscoped_applicability(),
     };
     let cert = certificate_with(
@@ -446,17 +479,19 @@ fn a_computed_form_without_arithmetic_is_rejected() {
         premises: vec![0],
         bindings: bindings(vec![("p", constant("甲")), ("x", num(5000))]),
         guards: Vec::new(),
-        sources: Vec::new(),
+        sources: declared_sources("账单合计"),
         applicability: unscoped_applicability(),
     };
+    let nodes = vec![Node::Assumption { assumption: 0 }, node];
+    let alternatives = witness_groups(&nodes);
     let cert = Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Recorded(EnvironmentRecord::empty()),
         assumptions: vec![assumption(amount("账单", 5000))],
         interpretations: Vec::new(),
-        nodes: vec![Node::Assumption { assumption: 0 }, node],
+        nodes,
         root: Some(1),
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),

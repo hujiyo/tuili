@@ -8,9 +8,10 @@
 //! premises are reconstructed from its bindings rather than trusted.
 
 use std_deduce_cert::{
-    check, judge_applicability, ApplicabilityAnchor, ApplicabilityVerdict, Assumption, Binding,
-    CertExpr, Certificate, EnvironmentIdentity, EnvironmentRecord, Explicit, ExplicitText,
-    FactIdentity, GapCandidate, Metadata, Node, RuleApplicability,
+    check, judge_applicability, Alternative, ApplicabilityAnchor, ApplicabilityVerdict, Assumption,
+    Binding, CertExpr, Certificate, EnvironmentIdentity, EnvironmentRecord, Explicit, ExplicitText,
+    FactIdentity, GapCandidate, Metadata, Node, ObligationKind, OpenObligation, RuleApplicability,
+    Source,
 };
 use std_deduce_kernel::{name, Env};
 use std_deduce_lang::Library;
@@ -155,11 +156,12 @@ fn assumption(
     proposition: CertExpr,
     occurred_at: Explicit<String>,
     occurred_in: Explicit<String>,
+    sources: Vec<Source>,
 ) -> Assumption {
     Assumption {
         proposition,
         identity: FactIdentity::UserAsserted,
-        sources: Vec::new(),
+        sources,
         label: None,
         occurred_at,
         occurred_in,
@@ -178,7 +180,18 @@ fn recorded(env: &Env, rule: &str, anchor: &ApplicabilityAnchor) -> RuleApplicab
     judge_applicability(&declaration.scope, anchor)
 }
 
+/// The declaration's provenance, converted to the certificate's source record.
+fn declared_sources(env: &Env, declaration: &str) -> Vec<Source> {
+    env.get(&name(declaration))
+        .expect("the declaration exists")
+        .sources
+        .iter()
+        .map(Source::from)
+        .collect()
+}
+
 fn rule_node(
+    env: &Env,
     rule: &str,
     conclusion: CertExpr,
     premises: Vec<usize>,
@@ -193,7 +206,7 @@ fn rule_node(
         conclusion,
         premises,
         bindings,
-        sources: Vec::new(),
+        sources: declared_sources(env, rule),
         applicability: Box::new(applicability),
     }
 }
@@ -204,6 +217,22 @@ fn certificate(
     nodes: Vec<Node>,
     root: Option<usize>,
 ) -> Certificate {
+    // Each derivation step must appear in the witness group of its own
+    // conclusion; these one-witness certificates record that group inline.
+    let alternatives = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| match node {
+            Node::RuleApplication { conclusion, .. } | Node::AxiomInstance { conclusion, .. } => {
+                Some(Alternative {
+                    proposition: conclusion.clone(),
+                    witnesses: vec![id],
+                    truncated: false,
+                })
+            }
+            _ => None,
+        })
+        .collect();
     Certificate {
         format_version: std_deduce_cert::FormatVersion::CURRENT,
         environment,
@@ -211,7 +240,7 @@ fn certificate(
         interpretations: Vec::new(),
         nodes,
         root,
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),
@@ -234,10 +263,12 @@ fn event_time_certificate(env: &Env) -> Certificate {
             atom("行为", "甲"),
             Explicit::some("2019-05-01".to_owned()),
             Explicit::some("CN-HN".to_owned()),
+            declared_sources(env, "事实"),
         )],
         vec![
             Node::Assumption { assumption: 0 },
             rule_node(
+                env,
                 "规则",
                 atom("结论", "甲"),
                 vec![0],
@@ -320,10 +351,12 @@ fn a_changed_fallback_date_is_rejected() {
             atom("行为", "甲"),
             Explicit::none(),
             Explicit::none(),
+            declared_sources(&env, "事实"),
         )],
         vec![
             Node::Assumption { assumption: 0 },
             rule_node(
+                &env,
                 "规则",
                 atom("结论", "甲"),
                 vec![0],
@@ -382,6 +415,7 @@ fn an_assumption_occurrence_date_must_match_the_environment() {
             atom("行为", "甲"),
             Explicit::some("2019-05-01".to_owned()),
             Explicit::some("CN-HN".to_owned()),
+            declared_sources(&env, "事实"),
         )],
         vec![Node::Assumption { assumption: 0 }],
         Some(0),
@@ -405,6 +439,7 @@ fn an_assumption_occurrence_place_must_match_the_environment() {
             atom("行为", "甲"),
             Explicit::some("2019-05-01".to_owned()),
             Explicit::some("CN-HN".to_owned()),
+            declared_sources(&env, "事实"),
         )],
         vec![Node::Assumption { assumption: 0 }],
         Some(0),
@@ -426,6 +461,7 @@ fn an_assumption_null_occurrence_cannot_drop_a_registered_date() {
             atom("行为", "甲"),
             Explicit::some("2019-05-01".to_owned()),
             Explicit::some("CN-HN".to_owned()),
+            declared_sources(&env, "事实"),
         )],
         vec![Node::Assumption { assumption: 0 }],
         Some(0),
@@ -480,10 +516,12 @@ fn derived_premise_certificate(env: &Env, _registered: bool) -> Certificate {
             atom("其他", "甲"),
             Explicit::none(),
             Explicit::none(),
+            declared_sources(env, "其他事实"),
         )],
         vec![
             Node::Assumption { assumption: 0 },
             rule_node(
+                env,
                 "派生行为",
                 atom("行为", "甲"),
                 vec![0],
@@ -491,6 +529,7 @@ fn derived_premise_certificate(env: &Env, _registered: bool) -> Certificate {
                 unscoped,
             ),
             rule_node(
+                env,
                 "后规",
                 atom("结论", "甲"),
                 vec![1],
@@ -512,8 +551,12 @@ fn candidate_record(env: &Env, event_dates: &[&str]) -> RuleApplicability {
     recorded(env, "后规", &anchor)
 }
 
-fn gap_candidate_certificate(held: Vec<CertExpr>, applicability: RuleApplicability) -> Certificate {
-    certificate(
+fn gap_candidate_certificate(
+    env: &Env,
+    held: Vec<CertExpr>,
+    applicability: RuleApplicability,
+) -> Certificate {
+    let mut certificate = certificate(
         recorded_identity(None, None),
         Vec::new(),
         vec![Node::Gap {
@@ -528,13 +571,20 @@ fn gap_candidate_certificate(held: Vec<CertExpr>, applicability: RuleApplicabili
                 held,
                 missing: Vec::new(),
                 blocked_by: Vec::new(),
-                sources: Vec::new(),
+                sources: declared_sources(env, "后规"),
                 applicability,
             }],
             note: None,
         }],
         Some(0),
-    )
+    );
+    certificate.open_obligations = vec![OpenObligation {
+        id: "gap-0".to_owned(),
+        kind: ObligationKind::MissingPremise,
+        description: "前提未证明".to_owned(),
+        nodes: vec![0],
+    }];
+    certificate
 }
 
 #[test]
@@ -542,7 +592,7 @@ fn a_valid_gap_candidate_recomputes_from_its_held_premises() {
     let env = env_from(CANDIDATE_ENV);
     let held = vec![atom("行为", "甲")];
     let applicability = candidate_record(&env, &["2019-05-01"]);
-    let certificate = gap_candidate_certificate(held, applicability);
+    let certificate = gap_candidate_certificate(&env, held, applicability);
     let report = check(&env, &certificate).expect("the candidate record recomputes");
     assert!(!report.root_proved);
 }
@@ -556,7 +606,7 @@ fn a_forged_candidate_verdict_is_rejected() {
     applicability.reason = Explicit::none();
     applicability.basis.dates[0].date = "2023-01-01".to_owned();
     applicability.basis.dates[0].covered = true;
-    let certificate = gap_candidate_certificate(held, applicability);
+    let certificate = gap_candidate_certificate(&env, held, applicability);
     let error = reject(&certificate, &env);
     assert_eq!(error.node, Some(0), "{error}");
     assert!(error.message.contains("候选规则"), "{error}");
@@ -570,7 +620,7 @@ fn a_candidate_cannot_swap_in_an_unrelated_held_premise() {
     let mut anchor = ApplicabilityAnchor::default();
     anchor.event_dates.push("2023-01-01".to_owned());
     let applicability = recorded(&env, "后规", &anchor);
-    let certificate = gap_candidate_certificate(vec![atom("别的", "甲")], applicability);
+    let certificate = gap_candidate_certificate(&env, vec![atom("别的", "甲")], applicability);
     let error = reject(&certificate, &env);
     assert_eq!(error.node, Some(0), "{error}");
     assert!(
@@ -585,7 +635,7 @@ fn a_candidate_with_a_tampered_date_is_rejected() {
     let held = vec![atom("行为", "甲")];
     let mut applicability = candidate_record(&env, &["2019-05-01"]);
     applicability.basis.dates[0].date = "2023-01-01".to_owned();
-    let certificate = gap_candidate_certificate(held, applicability);
+    let certificate = gap_candidate_certificate(&env, held, applicability);
     let error = reject(&certificate, &env);
     assert_eq!(error.node, Some(0), "{error}");
     assert!(error.message.contains("dates[0].date"), "{error}");

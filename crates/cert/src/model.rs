@@ -581,11 +581,21 @@ pub struct Assumption {
     /// Who asserts it. Mandatory: an assumption whose evidence is unknown
     /// cannot be audited. A disputed proposition is not an assumption.
     pub identity: FactIdentity,
-    /// Where the assumption comes from. An empty list means the certificate
-    /// records no source; it does not mean the assumption is self-evident.
+    /// Where the assumption comes from. For an assumption whose proposition is
+    /// registered as a fact in the checked environment, these sources are an
+    /// assertion: the checker recomputes them from that fact's declaration and
+    /// compares every field; an added or dropped citation is rejected. A
+    /// session fact the environment does not register carries its own session
+    /// citation, which the checker cannot recompute. An empty list means the
+    /// certificate records no source; it does not mean the assumption is
+    /// self-evident.
     #[serde(default)]
     pub sources: Vec<Source>,
-    /// A human-readable label, for example a fact-ledger identifier.
+    /// A human-readable label, for example a fact-ledger identifier. This is
+    /// display metadata only: it is not part of the logical assertion, the
+    /// checker never compares it against the environment, and editing it does
+    /// not fail the certificate. The field stays in the JSON shape so existing
+    /// certificates keep their layout.
     #[serde(default)]
     pub label: Option<String>,
     /// The `occurred_at` the environment fact records, or an explicit `null`
@@ -798,7 +808,11 @@ pub enum Node {
         /// succeeds closes the goal and leaves no gap.
         #[serde(default)]
         axiom_candidates: Vec<GapAxiomCandidate>,
-        /// A human-readable explanation of the gap.
+        /// A human-readable explanation of the gap. This is display metadata
+        /// only: it is not part of the logical assertion, the checker never
+        /// compares it against the environment or the proof graph, and editing
+        /// it does not fail the certificate. The field stays in the JSON shape
+        /// so existing certificates keep their layout.
         #[serde(default)]
         note: Option<String>,
     },
@@ -1152,27 +1166,50 @@ pub struct OpenObligation {
 }
 
 /// Why an obligation is open.
+///
+/// The checker recomputes the obligation kinds it can derive from the
+/// environment and the proof graph: [`MissingPremise`] follows one-to-one from
+/// the gap nodes, [`UnresolvedConflict`] from the unresolved conflicts, and
+/// [`OpenConcept`] from the open-concept dependency. A
+/// [`NeedsHumanDetermination`] obligation is accepted only for the
+/// case-local-extension marker; its listed nodes must be rule applications.
+/// [`MissingSource`] and [`Other`] describe items the checker cannot
+/// recompute from the certificate alone, so a certificate carrying one is
+/// refused rather than trusted as `requires_human`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObligationKind {
-    /// A premise could not be proved.
+    /// A premise could not be proved. One obligation per gap node, recomputed
+    /// from the gap nodes; a dropped, invented or misattributed one is
+    /// rejected.
     MissingPremise,
-    /// A declaration lacks a citation.
+    /// A declaration lacks a citation. The checker cannot recompute this kind
+    /// from the certificate alone, so a recorded one is refused.
     MissingSource,
     /// An open legal concept needs an interpretation (`合理`, `重大`, ...).
     /// One obligation is recorded per certificate root derivation whose proof
     /// graph states such a concept; it is recomputed from the environment's
     /// `open` markers and the proof nodes, never taken on trust.
     OpenConcept,
-    /// A conflict has no winner.
+    /// A conflict has no winner. One per unresolved conflict, recomputed from
+    /// the recorded conflicts.
     UnresolvedConflict,
-    /// A human must decide something the logic cannot.
+    /// A human must decide something the logic cannot. Accepted only for the
+    /// case-local-extension marker obligation; any other id is refused.
     NeedsHumanDetermination,
-    /// Anything else; `description` carries the detail.
+    /// Anything else; the checker cannot recompute it, so a recorded one is
+    /// refused.
     Other,
 }
 
 /// Generation information attached to a certificate.
+///
+/// These fields are display metadata only: they record who produced the
+/// certificate and when, not a claim the checker can recompute from the
+/// environment or the proof graph. The checker never compares them, so
+/// editing `generated_at`, `tool` or `tool_version` does not fail the
+/// certificate. The fields stay in the JSON shape so existing certificates
+/// keep their layout.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {

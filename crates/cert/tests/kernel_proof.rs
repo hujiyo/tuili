@@ -5,13 +5,13 @@
 //! proof term has the claimed conclusion.
 
 use std_deduce_cert::{
-    check as cert_check, kernel_proof, ApplicabilityBasis, ApplicabilityReason,
+    check as cert_check, kernel_proof, Alternative, ApplicabilityBasis, ApplicabilityReason,
     ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate,
-    EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, RuleApplicability,
+    EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, RuleApplicability, Source,
 };
 use std_deduce_kernel::check::check as kernel_check;
 use std_deduce_kernel::norm::spine;
-use std_deduce_kernel::{Ctx, Env, Expr};
+use std_deduce_kernel::{name, Ctx, Env, Expr};
 use std_deduce_lang::Library;
 
 const BASIC: &str = r#"
@@ -113,7 +113,18 @@ fn bindings(entries: Vec<(&str, CertExpr)>) -> Vec<Binding> {
         .collect()
 }
 
+/// The declaration's provenance, converted to the certificate's source record.
+fn declared_sources(env: &Env, declaration: &str) -> Vec<Source> {
+    env.get(&name(declaration))
+        .expect("the declaration exists")
+        .sources
+        .iter()
+        .map(Source::from)
+        .collect()
+}
+
 fn rule_node(
+    env: &Env,
     rule: &str,
     conclusion: CertExpr,
     premises: Vec<usize>,
@@ -127,7 +138,7 @@ fn rule_node(
         conclusion,
         premises,
         bindings: bindings(entries),
-        sources: Vec::new(),
+        sources: declared_sources(env, rule),
         applicability: unscoped_applicability(),
     }
 }
@@ -142,6 +153,20 @@ fn gap_node(proposition: CertExpr) -> Node {
 }
 
 fn certificate(assumptions: Vec<Assumption>, nodes: Vec<Node>, root: Option<usize>) -> Certificate {
+    let alternatives = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| match node {
+            Node::RuleApplication { conclusion, .. } | Node::AxiomInstance { conclusion, .. } => {
+                Some(Alternative {
+                    proposition: conclusion.clone(),
+                    witnesses: vec![id],
+                    truncated: false,
+                })
+            }
+            _ => None,
+        })
+        .collect();
     Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Unrecorded,
@@ -149,7 +174,7 @@ fn certificate(assumptions: Vec<Assumption>, nodes: Vec<Node>, root: Option<usiz
         interpretations: Vec::new(),
         nodes,
         root,
-        alternatives: Vec::new(),
+        alternatives,
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
@@ -164,12 +189,13 @@ fn assumption_ctx(cert: &Certificate) -> Ctx {
     ctx
 }
 
-fn basic_certificate() -> Certificate {
+fn basic_certificate(env: &Env) -> Certificate {
     certificate(
         vec![premise(atom("侵占", "张三"))],
         vec![
             assumption_node(0),
             rule_node(
+                env,
                 "r",
                 atom("违法", "张三"),
                 vec![0],
@@ -183,7 +209,7 @@ fn basic_certificate() -> Certificate {
 #[test]
 fn a_legal_certificate_has_a_kernel_checked_root() {
     let env = env(BASIC);
-    let cert = basic_certificate();
+    let cert = basic_certificate(&env);
     let report = kernel_proof(&env, &cert).expect("the legal certificate builds");
 
     assert!(report.root_proved);
@@ -212,8 +238,9 @@ fn a_legal_certificate_has_a_kernel_checked_root() {
 #[test]
 fn a_tampered_binding_fails_the_kernel_step() {
     let env = env(BASIC);
-    let mut cert = basic_certificate();
+    let mut cert = basic_certificate(&env);
     cert.nodes[1] = rule_node(
+        &env,
         "r",
         atom("违法", "张三"),
         vec![0],
@@ -254,6 +281,7 @@ fn an_established_unless_blocker_is_outside_the_kernel_proof() {
             assumption_node(0),
             assumption_node(1),
             rule_node(
+                &env,
                 "r",
                 atom("违法", "张三"),
                 vec![0],
@@ -287,6 +315,7 @@ fn two_premises_are_passed_after_the_parameters() {
             assumption_node(0),
             assumption_node(1),
             rule_node(
+                &env,
                 "资格",
                 atom("有资格", "张三"),
                 vec![0, 1],
@@ -322,9 +351,10 @@ fn two_premises_are_passed_after_the_parameters() {
 #[test]
 fn a_rule_conclusion_that_is_not_a_proposition_is_located() {
     let env = env(BASIC);
-    let mut cert = basic_certificate();
+    let mut cert = basic_certificate(&env);
     // `违法` alone is a function `公民 → Prop`, not a proposition.
     cert.nodes[1] = rule_node(
+        &env,
         "r",
         constant("违法"),
         vec![0],
@@ -339,8 +369,8 @@ fn a_rule_conclusion_that_is_not_a_proposition_is_located() {
 #[test]
 fn a_missing_binding_is_located_before_any_term_is_built() {
     let env = env(BASIC);
-    let mut cert = basic_certificate();
-    cert.nodes[1] = rule_node("r", atom("违法", "张三"), vec![0], Vec::new());
+    let mut cert = basic_certificate(&env);
+    cert.nodes[1] = rule_node(&env, "r", atom("违法", "张三"), vec![0], Vec::new());
 
     let error = kernel_proof(&env, &cert).expect_err("an incomplete instance is rejected");
     assert_eq!(error.node, Some(1), "{error}");
@@ -355,6 +385,7 @@ fn a_gap_cannot_be_a_rule_premise() {
         vec![
             gap_node(atom("侵占", "张三")),
             rule_node(
+                &env,
                 "r",
                 atom("违法", "张三"),
                 vec![0],
