@@ -5,11 +5,11 @@
 //! the declaration's body supplies the value of every binding variable, so no
 //! object is enumerated. The certificate records one `axiom_instance` node per
 //! instance and `:verify-cert` recomputes it from the kernel declaration.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::process::Output;
 
 use std_deduce_cert::{Binding, Certificate, Node};
 use std_deduce_kernel::pretty::print_expr;
@@ -103,10 +103,7 @@ rule 教育保障 :
 "#;
 
 fn run(commands: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .args(commands)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    common::run(commands)
 }
 
 fn session(theory: &Path, commands: &[String]) -> Output {
@@ -120,14 +117,6 @@ fn session_with_jurisdiction(theory: &Path, commands: &[String]) -> Output {
     all.push(format!(":load {}", theory.display()));
     all.extend_from_slice(commands);
     run(&all)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -184,29 +173,7 @@ fn axiom_instance_conclusions(certificate: &Certificate) -> Vec<&Node> {
         .collect()
 }
 
-/// A temporary file removed when the test ends (including on panic).
-struct TempFile {
-    path: PathBuf,
-}
-
-impl TempFile {
-    fn new(tag: &str, extension: &str, contents: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-axiom-{}-{tag}-{n}.{extension}",
-            std::process::id()
-        ));
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempFile { path }
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempFile = common::TempFile;
 
 #[test]
 fn a_universal_axiom_proves_an_atom_and_why_shows_the_instance() {

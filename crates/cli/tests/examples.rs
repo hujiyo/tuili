@@ -3,19 +3,19 @@
 //! Every example is loaded through the real CLI binary. The assertions pin the
 //! documented exit codes (0 for a proof, 1 for a gap or an unresolved conflict)
 //! and a few stable substrings, not whole-output snapshots.
+mod common;
+use common::{stderr, stdout};
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
 
 const PROVED: i32 = 0;
 const GAP_OR_CONFLICT: i32 = 1;
 const LOAD_ERROR: i32 = 2;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn examples_dir() -> PathBuf {
@@ -31,11 +31,7 @@ fn example(name: &str) -> String {
 /// Run the CLI from the repository root. `lawpacks/` is resolved relative to
 /// the working directory, so an `import` of an official pack only finds it there.
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(commands)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    common::run_in(&common::repo_root(), &commands)
 }
 
 fn load(name: &str) -> Output {
@@ -48,29 +44,7 @@ fn session(name: &str, commands: &[&str]) -> Output {
     run(all)
 }
 
-/// A theory file outside the repository, removed when the test ends.
-struct TempTheory {
-    path: PathBuf,
-}
-
-impl TempTheory {
-    fn new(tag: &str, source: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-{}-{tag}-{n}.std",
-            std::process::id()
-        ));
-        fs::write(&path, source).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempTheory { path }
-    }
-}
-
-impl Drop for TempTheory {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempTheory = common::TempFile;
 
 fn session_with_theory(theory: &TempTheory, commands: &[&str]) -> Output {
     let mut all = vec![format!(":load {}", theory.path.display())];
@@ -80,14 +54,6 @@ fn session_with_theory(theory: &TempTheory, commands: &[&str]) -> Output {
 
 fn exit_code(output: &Output) -> Option<i32> {
     output.status.code()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// Assert the exit code and that stdout contains every needle.
@@ -545,7 +511,7 @@ fn a_proved_root_with_an_unrelated_unresolved_conflict_is_not_a_success() {
 /// closed and exit `2`.
 #[test]
 fn why_fails_closed_when_a_blocker_cannot_be_cleared() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "why-conservative-blocker",
         r#"
 sort 公民
@@ -589,7 +555,7 @@ rule r :
 /// that spans lines cannot forge extra output lines.
 #[test]
 fn inspect_prints_the_structured_source_fields_on_one_line_each() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "inspect-structured-source",
         r#"
 sort 公民
@@ -625,7 +591,7 @@ axiom 事实 : 违法 张三
 /// must say so, and `:inspect` must never print an empty citation.
 #[test]
 fn given_facts_carry_a_user_session_source() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "given-source",
         r#"
 sort 公民
@@ -650,9 +616,8 @@ obj 张三 : 公民
 #[test]
 fn given_through_stdin_uses_the_interactive_session_source() {
     use std::io::Write;
-    use std::process::{Command, Stdio};
 
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "given-stdin",
         r#"
 sort 公民
@@ -681,7 +646,7 @@ obj 张三 : 公民
 /// identity. `disputed` is recorded but announced as not participating.
 #[test]
 fn fact_command_registers_and_lists_facts_with_identities() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "fact-register",
         r#"
 sort 公民
@@ -721,7 +686,7 @@ obj 王五 : 公民
 /// proposition stays a gap. A user-asserted fact with the same shape does.
 #[test]
 fn a_disputed_fact_does_not_seed_a_derivation() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "fact-disputed",
         r#"
 sort 公民
@@ -745,7 +710,7 @@ obj 张三 : 公民
 /// name and provenance; an unregistered proposition is a clear error.
 #[test]
 fn fact_show_reports_identity_name_and_sources() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "fact-show",
         r#"
 sort 公民
@@ -770,7 +735,7 @@ obj 李四 : 公民
 /// those identities come from a case file, with its source.
 #[test]
 fn fact_verified_and_stipulated_are_refused_in_a_session() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "fact-refused",
         r#"
 sort 公民
@@ -801,7 +766,7 @@ obj 张三 : 公民
 /// assertion.
 #[test]
 fn inspect_shows_the_fact_identity_label() {
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "inspect-identity",
         r#"
 sort 公民

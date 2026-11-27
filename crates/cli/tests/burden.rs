@@ -10,68 +10,30 @@
 //!
 //! The reasoning/certificate comparison is byte for byte on purpose: these
 //! fields are declarations for the report, not premises of the calculus.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const GAP: i32 = 1;
 const PROVED: i32 = 0;
 const COMMAND_ERROR: i32 = 2;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// Run the CLI from the repository root. `--no-default-packs` keeps the
 /// session to the file under test: no registry, no profile, no official pack.
 fn run(args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .arg("--no-default-packs")
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    let mut all = vec!["--no-default-packs".to_string()];
+    all.extend(args.iter().cloned());
+    common::run_in(&common::repo_root(), &all)
 }
 
-/// A theory file outside the repository, removed when the test ends.
-struct TempTheory {
-    path: PathBuf,
-}
-
-impl TempTheory {
-    fn new(tag: &str, source: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-burden-{}-{tag}-{n}.std",
-            std::process::id()
-        ));
-        fs::write(&path, source).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempTheory { path }
-    }
-}
-
-impl Drop for TempTheory {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempTheory = common::TempFile;
 
 fn load_and(theory: &TempTheory, command: &str) -> Output {
     run(&[
         format!(":load {}", theory.path.display()),
         command.to_owned(),
     ])
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn check(output: Output, expected: i32, needles: &[&str]) -> Output {
@@ -153,7 +115,7 @@ rule 未声明 :
 
 #[test]
 fn inspect_shows_burden_and_standard_declarations() {
-    let theory = TempTheory::new("inspect", INSPECT_THEORY);
+    let theory = TempTheory::std("inspect", INSPECT_THEORY);
     let output = check(load_and(&theory, ":inspect"), PROVED, &["已加载"]);
     let out = stdout(&output);
 
@@ -271,8 +233,8 @@ fn cert_section(output: &Output) -> String {
 
 #[test]
 fn declaring_burden_and_standard_does_not_change_the_derivation() {
-    let base = TempTheory::new("why-base", BASE_THEORY);
-    let declared = TempTheory::new("why-declared", DECLARED_THEORY);
+    let base = TempTheory::std("why-base", BASE_THEORY);
+    let declared = TempTheory::std("why-declared", DECLARED_THEORY);
     let base_out = check(
         load_and(&base, ":why 违法 张三"),
         PROVED,
@@ -292,8 +254,8 @@ fn declaring_burden_and_standard_does_not_change_the_derivation() {
 
 #[test]
 fn declaring_burden_and_standard_does_not_change_the_certificate() {
-    let base = TempTheory::new("cert-base", BASE_THEORY);
-    let declared = TempTheory::new("cert-declared", DECLARED_THEORY);
+    let base = TempTheory::std("cert-base", BASE_THEORY);
+    let declared = TempTheory::std("cert-declared", DECLARED_THEORY);
     let base_out = check(
         load_and(&base, ":cert 违法 张三"),
         PROVED,
@@ -328,7 +290,7 @@ rule 规则 :
 
 #[test]
 fn an_illegal_value_fails_the_load_with_rule_field_and_allowed_values() {
-    let theory = TempTheory::new("illegal", ILLEGAL_THEORY);
+    let theory = TempTheory::std("illegal", ILLEGAL_THEORY);
     let output = load_and(&theory, ":quit");
     let code = output.status.code();
     let out = stdout(&output);
@@ -418,7 +380,7 @@ rule 未声明规则 :
 
 #[test]
 fn gap_and_issues_annotate_each_missing_premise_with_its_rule() {
-    let theory = TempTheory::new("report-values", REPORT_THEORY);
+    let theory = TempTheory::std("report-values", REPORT_THEORY);
     let gap = check(
         load_and(&theory, ":gap 违法 张三"),
         GAP,
@@ -512,7 +474,7 @@ rule 例外未声明 :
 
 #[test]
 fn a_triggered_unless_reports_the_exception_burden_or_says_it_is_undeclared() {
-    let theory = TempTheory::new("exception-report", EXCEPTION_THEORY);
+    let theory = TempTheory::std("exception-report", EXCEPTION_THEORY);
     for (command, needles) in [
         (
             ":gap 违法 张三",
@@ -571,7 +533,7 @@ rule 中间规则 :
 
 #[test]
 fn each_missing_premise_carries_only_its_own_rules_burden() {
-    let theory = TempTheory::new("nested-report", NESTED_THEORY);
+    let theory = TempTheory::std("nested-report", NESTED_THEORY);
     let gap = check(
         load_and(&theory, ":gap 目标 张三"),
         GAP,
@@ -648,7 +610,7 @@ rule 两组 :
 
 #[test]
 fn both_groups_are_reported_without_borrowing_from_each_other() {
-    let theory = TempTheory::new("both-groups", BOTH_GROUPS_THEORY);
+    let theory = TempTheory::std("both-groups", BOTH_GROUPS_THEORY);
     let gap = check(
         load_and(&theory, ":gap 违法 张三"),
         GAP,
@@ -709,7 +671,7 @@ rule 只有例外 :
 
 #[test]
 fn an_exception_only_rule_does_not_borrow_for_the_missing_premise() {
-    let theory = TempTheory::new("only-exception", ONLY_EXCEPTION_THEORY);
+    let theory = TempTheory::std("only-exception", ONLY_EXCEPTION_THEORY);
     let gap = check(
         load_and(&theory, ":gap 违法 张三"),
         GAP,
@@ -764,7 +726,7 @@ rule 只有本体 :
 
 #[test]
 fn a_requirement_only_rule_does_not_borrow_for_the_blocker() {
-    let theory = TempTheory::new("only-requirement", ONLY_REQUIREMENT_THEORY);
+    let theory = TempTheory::std("only-requirement", ONLY_REQUIREMENT_THEORY);
     let gap = check(
         load_and(&theory, ":gap 违法 张三"),
         GAP,
@@ -831,7 +793,7 @@ rule 跨组二 :
 
 #[test]
 fn each_undeclared_field_stays_undeclared_without_a_group_fallback() {
-    let theory = TempTheory::new("cross-field", CROSS_FIELD_THEORY);
+    let theory = TempTheory::std("cross-field", CROSS_FIELD_THEORY);
     let gap = check(
         load_and(&theory, ":gap 违法 张三"),
         GAP,
@@ -885,8 +847,8 @@ fn each_undeclared_field_stays_undeclared_without_a_group_fallback() {
 
 #[test]
 fn declaring_burden_and_standard_does_not_change_why_on_a_gap() {
-    let base = TempTheory::new("why-gap-base", REPORT_THEORY_UNDECLARED);
-    let declared = TempTheory::new("why-gap-declared", REPORT_THEORY);
+    let base = TempTheory::std("why-gap-base", REPORT_THEORY_UNDECLARED);
+    let declared = TempTheory::std("why-gap-declared", REPORT_THEORY);
     let base_out = check(load_and(&base, ":why 违法 张三"), GAP, &["【未闭合】"]);
     let declared_out = check(load_and(&declared, ":why 违法 张三"), GAP, &["【未闭合】"]);
     assert_eq!(

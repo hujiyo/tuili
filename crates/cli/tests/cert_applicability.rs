@@ -5,11 +5,12 @@
 //! Every test writes its own theory into a temporary root and runs separate
 //! CLI processes for generation and verification, so the checker only sees the
 //! file and the loaded environment.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use std_deduce_cert::{
     judge_applicability, ApplicabilityAnchor, Assumption, Binding, CertExpr, Certificate,
@@ -22,19 +23,7 @@ const GAP: i32 = 1;
 const ERROR: i32 = 2;
 
 fn run_in(current_dir: &Path, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_in(current_dir, args)
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -49,30 +38,14 @@ fn assert_exit(output: &Output, expected: i32) {
 }
 
 struct TempRoot {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempRoot {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cert-applicability-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempRoot { path }
-    }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
+        Self {
+            inner: common::TempDir::new(tag),
         }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
     }
 
     fn session(&self, options: &[&str], commands: &[String]) -> Output {
@@ -83,9 +56,10 @@ impl TempRoot {
     }
 }
 
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempRoot {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 

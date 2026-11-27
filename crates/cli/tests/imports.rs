@@ -4,12 +4,13 @@
 //! root and runs the CLI with that root as its current directory. No test
 //! depends on the repository's `lawpacks` directory or on the working
 //! directory the test runner was started from.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use std_deduce_lawpack::{build_lock, Lockfile, LOCK_FILE};
 
@@ -70,48 +71,18 @@ axiom 事实 : {namespace}.非法搜查 张三 甲宅
 }
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-imports-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn root(&self) -> &Path {
-        &self.path
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn lawpacks(&self) -> PathBuf {
         self.path.join("lawpacks")
-    }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
-    }
-
-    fn write_bytes(&self, relative: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, bytes).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
     }
 
     fn write_pack(&self, name: &str, manifest: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -140,7 +111,6 @@ impl TempDir {
         )
     }
 
-    /// Hash every pack and write `<root>/lawpacks/std.lock`; panic on errors.
     fn lock(&self) {
         let root = self.lawpacks();
         let lockfile = build_lock(&root).unwrap_or_else(|errors| {
@@ -169,45 +139,19 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 
 fn run_in(current_dir: &Path, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(current_dir, args)
 }
 
 fn run_repl_in(current_dir: &Path, input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"));
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(input.as_bytes())
-        .expect("write REPL input");
-    child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("failed to wait for the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_repl_in(current_dir, input)
 }
 
 fn assert_exit(output: &Output, expected: i32) {

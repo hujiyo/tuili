@@ -6,11 +6,11 @@
 //! syntax and its error positions, the calendar-aware month/year alignment,
 //! the comparison overload, the limitation-period example, the v13 record and
 //! the tamper rejections.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const GAP: i32 = 1;
@@ -20,7 +20,7 @@ const LOAD_ERROR: i32 = 1;
 const ERROR: i32 = 2;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn examples_dir() -> PathBuf {
@@ -35,11 +35,7 @@ fn example(name: &str) -> String {
 
 /// Run the CLI from the repository root, so the default environment resolves.
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(commands)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    common::run_in(&common::repo_root(), &commands)
 }
 
 fn session(name: &str, commands: &[String]) -> Output {
@@ -48,72 +44,12 @@ fn session(name: &str, commands: &[String]) -> Output {
     run(all)
 }
 
-/// A theory file outside the repository, removed when the test ends.
-struct TempTheory {
-    path: PathBuf,
-}
+type TempTheory = common::TempFile;
 
-impl TempTheory {
-    fn new(tag: &str, source: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-dates-{}-{tag}-{n}.std",
-            std::process::id()
-        ));
-        fs::write(&path, source).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempTheory { path }
-    }
-
-    fn path_text(&self) -> String {
-        self.path.display().to_string()
-    }
-}
-
-impl Drop for TempTheory {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-/// A file removed when the test ends (including on panic).
-struct TempFile {
-    path: PathBuf,
-}
-
-impl TempFile {
-    fn new(tag: &str, contents: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-dates-{}-{tag}-{n}.json",
-            std::process::id()
-        ));
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempFile { path }
-    }
-
-    fn path_text(&self) -> String {
-        self.path.display().to_string()
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempFile = common::TempFile;
 
 fn exit_code(output: &Output) -> Option<i32> {
     output.status.code()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// Assert the exit code and that stdout contains every needle.
@@ -165,7 +101,7 @@ fn certificate_text(output: &Output) -> String {
 
 /// A theory that only evaluates closed date terms with `#check`.
 fn checks(source: &str) -> Output {
-    let theory = TempTheory::new("checks", source);
+    let theory = TempTheory::std("checks", source);
     let loaded = run(vec![theory.path_text()]);
     let out = stdout(&loaded);
     let err = stderr(&loaded);
@@ -223,7 +159,7 @@ fn an_impossible_date_literal_is_rejected_with_its_position() {
         (r#"d"1899-12-31""#, "超出范围 1900-01-01..=9999-12-31"),
         (r#"d"2020-5-6""#, "不是 YYYY-MM-DD 格式"),
     ] {
-        let theory = TempTheory::new("bad-literal", &format!("#check {literal}"));
+        let theory = TempTheory::std("bad-literal", &format!("#check {literal}"));
         let loaded = run(vec![theory.path_text()]);
         let out = stdout(&loaded);
         let err = stderr(&loaded);
@@ -251,7 +187,7 @@ fn an_impossible_date_literal_is_rejected_with_its_position() {
 fn a_string_or_integer_is_never_read_as_a_date() {
     // A quoted string is not a term at all, and a bare integer has type `Int`:
     // neither is converted into a `Date`. The type error names both types.
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "no-implicit",
         r#"
 sort 人
@@ -274,7 +210,7 @@ axiom 发生事实 : 发生 d"2020-05-06"
 #[test]
 fn a_mixed_comparison_is_refused_and_a_guard_records_dates() {
     // `less` compares two `Int`s or two `Date`s; a mixed pair is not converted.
-    let theory = TempTheory::new(
+    let theory = TempTheory::std(
         "mixed-comparison",
         r#"
 sort 人
@@ -297,7 +233,7 @@ rule 出生早于整数 :
 
 #[test]
 fn date_arithmetic_past_the_range_is_an_explicit_error() {
-    let theory = TempTheory::new("overflow", r#"#check (addYears d"9999-12-31" 1)"#);
+    let theory = TempTheory::std("overflow", r#"#check (addYears d"9999-12-31" 1)"#);
     let loaded = run(vec![theory.path_text()]);
     check_stderr(
         loaded,
@@ -365,7 +301,7 @@ fn the_certificate_is_v13_and_records_the_date_step() {
     assert!(text.contains("\"computed\""), "{text}");
     assert!(text.contains("\"name\": \"addYears\""), "{text}");
 
-    let file = TempFile::new("generated", &text);
+    let file = TempFile::json("generated", &text);
     let verify = session(
         "日期-诉讼时效.std",
         &[format!(":verify-cert {}", file.path_text())],
@@ -388,7 +324,7 @@ fn a_tampered_date_value_is_rejected() {
     // from the rule and the bindings, so a changed day no longer matches.
     let tampered = json.replace("\"value\": \"2023-05-06\"", "\"value\": \"2023-05-07\"");
     assert_ne!(tampered, json, "the conclusion's date must be recorded");
-    let file = TempFile::new("tampered-date", &tampered);
+    let file = TempFile::json("tampered-date", &tampered);
     let verify = session(
         "日期-诉讼时效.std",
         &[format!(":verify-cert {}", file.path_text())],
@@ -487,7 +423,7 @@ fn a_tampered_date_operand_or_operation_is_rejected() {
     let operand = edit_rule_step(&json, "时效届满", |node| {
         replace_date(&mut node["computed"], "2020-05-06", "2020-05-07")
     });
-    let file = TempFile::new("tampered-operand", &operand);
+    let file = TempFile::json("tampered-operand", &operand);
     let verify = session(
         "日期-诉讼时效.std",
         &[format!(":verify-cert {}", file.path_text())],
@@ -498,7 +434,7 @@ fn a_tampered_date_operand_or_operation_is_rejected() {
     let operation = edit_rule_step(&json, "时效届满", |node| {
         replace_constant(&mut node["computed"], "addYears", "addDays")
     });
-    let file = TempFile::new("tampered-operation", &operation);
+    let file = TempFile::json("tampered-operation", &operation);
     let verify = session(
         "日期-诉讼时效.std",
         &[format!(":verify-cert {}", file.path_text())],
@@ -521,7 +457,7 @@ fn a_tampered_guard_date_is_rejected() {
         }
         changed
     });
-    let file = TempFile::new("tampered-guard", &tampered);
+    let file = TempFile::json("tampered-guard", &tampered);
     let verify = session(
         "日期-诉讼时效.std",
         &[format!(":verify-cert {}", file.path_text())],
@@ -547,7 +483,7 @@ fn a_certificate_that_is_earlier_than_v13_is_refused() {
             &format!("\"format_version\": {version}"),
         );
         assert_ne!(old, json, "the fixture must record the version");
-        let file = TempFile::new("old-version", &old);
+        let file = TempFile::json("old-version", &old);
         let verify = session(
             "日期-诉讼时效.std",
             &[format!(":verify-cert {}", file.path_text())],
@@ -572,7 +508,7 @@ fn a_date_in_a_certificate_must_be_a_real_day() {
             &format!("\"value\": \"{value}\""),
         );
         assert_ne!(tampered, json, "the fixture must record the day");
-        let file = TempFile::new("bad-day", &tampered);
+        let file = TempFile::json("bad-day", &tampered);
         let verify = session(
             "日期-诉讼时效.std",
             &[format!(":verify-cert {}", file.path_text())],

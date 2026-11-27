@@ -3,12 +3,11 @@
 //! Batch loading, the `check` alias, `repl`, usage and version are exercised
 //! through the real binary. Assertions pin exit codes and stable text, not
 //! whole-output snapshots.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const LOAD_ERROR: i32 = 1;
@@ -25,35 +24,11 @@ fn example(name: &str) -> String {
 }
 
 fn run(args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run(args)
 }
 
 fn run_with_stdin(args: &[String], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start the CLI");
-    child
-        .stdin
-        .as_mut()
-        .expect("piped stdin")
-        .write_all(input.as_bytes())
-        .expect("write stdin");
-    child.wait_with_output().expect("the CLI exits")
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_repl(args, input)
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -68,32 +43,7 @@ fn assert_exit(output: &Output, expected: i32) {
 }
 
 /// A temporary directory outside the repository, removed when the test ends.
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("std-deduce entry {tag} {}-{n}", std::process::id()));
-        fs::create_dir_all(&path).unwrap_or_else(|e| panic!("create {}: {e}", path.display()));
-        TempDir { path }
-    }
-
-    fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.path.join(name);
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+type TempDir = common::TempDir;
 
 const GOOD_THEORY: &str = "sort 公民\npred 好人 : 公民 → Prop\nobj 张三 : 公民\naxiom 张三是好人 : 好人 张三\n  source text \"测试\" locator \"夹具\"\n";
 

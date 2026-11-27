@@ -3,11 +3,12 @@
 //! Every case builds its own theory and corpus under a temporary directory, so
 //! the tests do not depend on the repository's corpus. The assertions pin the
 //! exit codes and the documented output shape.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const UNVERIFIED: i32 = 1;
@@ -82,13 +83,9 @@ fn theory_with_quote(quote: &str) -> String {
 }
 
 fn run(commands: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        // Corpora checks do not take part in the default environment; keep the
-        // audit tests independent of the working directory's `lawpacks/`.
-        .arg("--no-default-packs")
-        .args(commands)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    let mut all = vec!["--no-default-packs".to_string()];
+    all.extend(commands.iter().cloned());
+    common::run(&all)
 }
 
 fn session(theory: &Path, corpus: &Path) -> Output {
@@ -96,14 +93,6 @@ fn session(theory: &Path, corpus: &Path) -> Output {
         format!(":load {}", theory.display()),
         format!(":audit {}", corpus.display()),
     ])
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -862,24 +851,14 @@ priority cn.test.上位 over cn.test.下位 source text "宪法" locator "第三
 }
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-audit-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn theory(&self, name: &str, source: &str) -> PathBuf {
@@ -889,20 +868,11 @@ impl TempDir {
     fn corpus(&self, relative: &str, text: &str) -> PathBuf {
         self.write(relative, text)
     }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
-    }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }

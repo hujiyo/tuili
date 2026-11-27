@@ -5,11 +5,11 @@
 //! and `:verify-cert` checks each one. The tests mutate an exported
 //! certificate and run the checker in a fresh process, so the guarantees are
 //! tested on the wire format rather than on the reasoner's memory.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 use std::time::Instant;
 
 use std_deduce_cert::{CertExpr, Certificate, Node, Provenance, MAX_CERT_WITNESSES_PER_CONCLUSION};
@@ -223,18 +223,7 @@ pred Q : 人 → Prop
 }
 
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .args(commands)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run(&commands)
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -249,37 +238,7 @@ fn assert_exit(output: &Output, expected: i32) {
 }
 
 /// A temporary directory removed when the test ends (including on panic).
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-witness-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).unwrap_or_else(|error| {
-            panic!("create {}: {error}", path.display());
-        });
-        TempDir { path }
-    }
-
-    fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.path.join(name);
-        fs::write(&path, contents)
-            .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+type TempDir = common::TempDir;
 
 fn load_and(theory: &Path, commands: &[String]) -> Output {
     load_and_options(&[], theory, commands)

@@ -4,11 +4,12 @@
 //! touches a derivation, an exit code or the certificate content: the exported
 //! certificate keeps the case text (so `:verify-cert` can re-check it) and a
 //! redacted session must still pass that verification.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::process::Output;
 
 const PROVED: i32 = 0;
 
@@ -31,20 +32,14 @@ const CASE: &str = "sort 人\n\
                     \x20 source text \"刑法\" locator \"第二百三十四条\"\n";
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-redact-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn write(&self, name: &str, text: &str) -> String {
@@ -58,22 +53,15 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn run(commands: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(commands)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(&common::repo_root(), commands)
 }
 
 fn session(file: &str, options: &[&str], commands: &[&str]) -> Output {
@@ -82,14 +70,6 @@ fn session(file: &str, options: &[&str], commands: &[&str]) -> Output {
     all.push(file.to_owned());
     all.extend(commands.iter().map(|command| (*command).to_owned()));
     run(&all)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn assert_exit(output: &Output, expected: i32) {

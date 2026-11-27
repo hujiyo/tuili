@@ -2,16 +2,18 @@
 //! output. The narrative is derived from the same certificate `:why` checks;
 //! these tests run the real binary so the explicit switch and the exit codes
 //! are exercised too.
+mod common;
+use common::{stderr, stdout};
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::PathBuf;
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const GAP_OR_CONFLICT: i32 = 1;
 const COMMAND_ERROR: i32 = 2;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn examples_dir() -> PathBuf {
@@ -27,25 +29,13 @@ fn example(name: &str) -> String {
 /// Run the CLI from the repository root. `lawpacks/` is resolved relative to
 /// the working directory, so the default environment is the repository one.
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(commands)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    common::run_in(&common::repo_root(), &commands)
 }
 
 fn session(name: &str, commands: &[&str]) -> Output {
     let mut all = vec![format!(":load {}", example(name))];
     all.extend(commands.iter().map(|command| command.to_string()));
     run(all)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn check(output: Output, expected: i32, needles: &[&str]) -> Output {

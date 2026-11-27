@@ -4,51 +4,29 @@
 //! rule-less proposition or a rule cycle is reached, and every expansion is
 //! bounded by explicit limits that must be reported instead of silently
 //! truncating. `:issues` scans the whole fact set for contestable conclusions.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const GAP: i32 = 1;
 const PROVED: i32 = 0;
 const COMMAND_ERROR: i32 = 2;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn run(arguments: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(arguments)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_in(&common::repo_root(), &arguments)
 }
 
 /// A theory file outside the repository, removed when the test ends.
 struct TempTheory {
-    path: PathBuf,
+    inner: common::TempFile,
 }
 
 impl TempTheory {
     fn new(tag: &str, source: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-gap-tree-{}-{tag}-{n}.std",
-            std::process::id()
-        ));
-        fs::write(&path, source).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempTheory { path }
+        Self {
+            inner: common::TempFile::std(tag, source),
+        }
     }
 
     fn session(&self, commands: &[&str]) -> Output {
@@ -63,9 +41,10 @@ impl TempTheory {
     }
 }
 
-impl Drop for TempTheory {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+impl std::ops::Deref for TempTheory {
+    type Target = common::TempFile;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 

@@ -5,11 +5,12 @@
 //! is between rules of two imported packs, so only a declaration of a third
 //! pack can adjudicate it; the certificate must record that declaration and
 //! `:verify-cert` must recheck it against the loaded environment.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use std_deduce_lawpack::{build_lock, LOCK_FILE};
 
@@ -128,38 +129,18 @@ fn manifest(name: &str, namespace: &str, files: &[(&str, &str)]) -> String {
 }
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-priority-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn root(&self) -> &Path {
-        &self.path
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn lawpacks(&self) -> PathBuf {
         self.path.join("lawpacks")
-    }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
     }
 
     fn write_pack(&self, name: &str, manifest: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -188,14 +169,12 @@ impl TempDir {
         )
     }
 
-    /// The vocabulary, general and special packs every test starts from.
     fn install_standard_packs(&self) {
         self.package("pkg.vocab", "pkg.vocab", VOCAB);
         self.package("pkg.general", "pkg.general", GENERAL);
         self.package("pkg.special", "pkg.special", SPECIAL);
     }
 
-    /// Hash every pack and write `<root>/lawpacks/std.lock`; panic on errors.
     fn lock(&self) {
         let root = self.lawpacks();
         let lockfile = build_lock(&root).unwrap_or_else(|errors| {
@@ -213,7 +192,6 @@ impl TempDir {
             .unwrap_or_else(|error| panic!("write lock: {error}"));
     }
 
-    /// Write a case file that imports `imports` in the given order.
     fn case(&self, name: &str, imports: &[&str]) -> PathBuf {
         let mut text = String::new();
         for import in imports {
@@ -226,26 +204,15 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 
 fn run_in(current_dir: &Path, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_in(current_dir, args)
 }
 
 fn assert_exit(output: &Output, expected: i32) {

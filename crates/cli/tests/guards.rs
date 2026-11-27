@@ -7,11 +7,11 @@
 //! evidence, the checker's independent recomputation, and the coexistence with
 //! `unless`, applicability, `def` aliases, computed conclusions, multiple
 //! witnesses and open concepts.
+mod common;
+use common::{stderr, stdout};
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use std_deduce_cert::Certificate;
 
@@ -32,30 +32,19 @@ fn example(name: &str) -> PathBuf {
 /// Run the CLI with leading options (`--jurisdiction` and friends must come
 /// before the session commands).
 fn run_with(options: &[&str], commands: Vec<String>) -> Output {
-    let mut all: Vec<String> = options.iter().map(|option| option.to_string()).collect();
-    all.extend(commands);
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .args(all)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
+    let mut arguments: Vec<String> = options.iter().map(|option| (*option).to_owned()).collect();
+    arguments.extend(commands.iter().cloned());
+    common::run(&arguments)
 }
 
 fn run(commands: Vec<String>) -> Output {
-    run_with(&[], commands)
+    common::run(&commands)
 }
 
 fn session(name: &str, commands: &[String]) -> Output {
     let mut all = vec![format!(":load {}", example(name).display())];
     all.extend_from_slice(commands);
     run(all)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -85,37 +74,7 @@ fn certificate_json(output: &Output) -> Certificate {
         .unwrap_or_else(|e| panic!("invalid certificate JSON:\n{e}\nstdout:\n{text}"))
 }
 
-fn temp_path(tag: &str, extension: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "std-deduce-guards-{}-{tag}-{n}.{extension}",
-        std::process::id()
-    ))
-}
-
-/// A file removed when the test ends (including on panic).
-struct TempFile {
-    path: PathBuf,
-}
-
-impl TempFile {
-    fn new(tag: &str, extension: &str, contents: &str) -> Self {
-        let path = temp_path(tag, extension);
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempFile { path }
-    }
-
-    fn path_text(&self) -> String {
-        self.path.display().to_string()
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempFile = common::TempFile;
 
 fn session_with(file: &TempFile, commands: &[String]) -> Output {
     session_with_options(&[], file, commands)

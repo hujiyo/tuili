@@ -5,11 +5,11 @@
 //! low-risk case prints nothing. Every result output of `:why`, `:explain`,
 //! `:labels` and `:cert` carries the same one-line disclaimer, which never enters
 //! the derivation tree or the certificate JSON.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const GAP_OR_CONFLICT: i32 = 1;
@@ -21,18 +21,14 @@ const MODEL_ONLY: &str = "这是模型内推导，不是法律意见";
 const PRIVACY: &str = "证书包含案件原文，可能含个人信息，分享前请自行处理";
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("std-deduce-risk-{}-{tag}-{n}", std::process::id()));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn write(&self, name: &str, text: &str) -> String {
@@ -42,22 +38,15 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn run(commands: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(commands)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(&common::repo_root(), commands)
 }
 
 fn session(file: &str, options: &[&str], commands: &[&str]) -> Output {
@@ -66,14 +55,6 @@ fn session(file: &str, options: &[&str], commands: &[&str]) -> Output {
     all.push(file.to_owned());
     all.extend(commands.iter().map(|command| (*command).to_owned()));
     run(&all)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn assert_exit(output: &Output, expected: i32) {

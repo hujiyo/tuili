@@ -3,19 +3,19 @@
 //! These tests exercise the repository's fixed `lawpacks/` registry, so every
 //! CLI run starts from the repository root. The corruption test copies the
 //! registry into its own temporary directory; it never edits the repository.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const LOAD_FAILED: i32 = 1;
 const ERROR: i32 = 2;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 /// The facts-only example that imports the official pack.
@@ -24,42 +24,15 @@ fn import_example() -> PathBuf {
 }
 
 fn run_in(current_dir: &Path, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(current_dir, args)
 }
 
 fn run_in_repo(args: &[String]) -> Output {
-    run_in(&repo_root(), args)
+    common::run_in(&common::repo_root(), args)
 }
 
 fn run_repl_in(current_dir: &Path, input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"));
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(input.as_bytes())
-        .expect("write REPL input");
-    child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("failed to wait for the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_repl_in(current_dir, input)
 }
 
 /// Assert the exit code and that stdout contains every needle.
@@ -811,30 +784,4 @@ fn copy_file(from: &Path, to: &Path) {
         .unwrap_or_else(|error| panic!("copy {} to {}: {error}", from.display(), to.display()));
 }
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-official-pack-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+type TempDir = common::TempDir;

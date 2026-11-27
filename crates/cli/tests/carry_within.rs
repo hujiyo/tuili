@@ -11,18 +11,19 @@
 //! pair stays undecidable, the two dimensions stay independent, load-time
 //! validation rejects reflexive/duplicate/cyclic declarations, and removing the
 //! declaration makes the old certificate fail its logical recheck.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::process::Output;
 
 const PROVED: i32 = 0;
 const GAP: i32 = 1;
 const ERROR: i32 = 2;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn example(name: &str) -> String {
@@ -34,25 +35,13 @@ fn example(name: &str) -> String {
 }
 
 fn run(commands: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(repo_root())
-        .args(commands)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(&common::repo_root(), commands)
 }
 
 fn session(theory: &str, commands: &[&str]) -> Output {
     let mut args = vec![format!(":load {theory}")];
     args.extend(commands.iter().map(|command| command.to_string()));
     run(&args)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -74,43 +63,34 @@ fn line_containing<'a>(out: &'a str, needle: &str) -> &'a str {
 
 /// A temporary `.std` theory and certificate file, removed when the test ends.
 struct TempFile {
-    path: PathBuf,
+    inner: common::TempFile,
 }
 
 impl TempFile {
     fn theory(tag: &str, source: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-carry-within-{}-{tag}-{n}.std",
-            std::process::id()
-        ));
-        fs::write(&path, source).unwrap_or_else(|error| panic!("write theory: {error}"));
-        TempFile { path }
+        Self {
+            inner: common::TempFile::std(tag, source),
+        }
     }
 
     fn certificate(tag: &str, out: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-carry-within-{}-{tag}-{n}.json",
-            std::process::id()
-        ));
         let start = out
             .find('{')
             .unwrap_or_else(|| panic!("no certificate JSON:\n{out}"));
-        fs::write(&path, &out[start..]).unwrap_or_else(|error| panic!("write cert: {error}"));
-        TempFile { path }
+        Self {
+            inner: common::TempFile::json(tag, &out[start..]),
+        }
     }
 
     fn path(&self) -> String {
-        self.path.to_string_lossy().into_owned()
+        self.inner.path.to_string_lossy().into_owned()
     }
 }
 
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+impl std::ops::Deref for TempFile {
+    type Target = common::TempFile;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 

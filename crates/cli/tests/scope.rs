@@ -7,11 +7,12 @@
 //! inapplicable rule does not fire, `:gap` reports excluded candidates,
 //! `:applicability` lists the verdicts, and an unchecked verdict keeps the old
 //! conclusion but is labelled.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use std_deduce_lawpack::{build_lock, LOCK_FILE};
 
@@ -21,19 +22,7 @@ const LOAD_FAILED: i32 = 1;
 const ERROR: i32 = 2;
 
 fn run_in(current_dir: &Path, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_in(current_dir, args)
 }
 
 /// Assert the exit code; return the whole output for further assertions.
@@ -103,34 +92,14 @@ fn strip_verdicts(block: &str) -> String {
 
 /// A temporary tree holding the theory, the case and, when needed, a registry.
 struct TempRoot {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempRoot {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-scope-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempRoot { path }
-    }
-
-    fn root(&self) -> &Path {
-        &self.path
-    }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
+        Self {
+            inner: common::TempDir::new(tag),
         }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
     }
 
     fn write_pack(&self, name: &str, manifest: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -165,9 +134,10 @@ impl TempRoot {
     }
 }
 
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempRoot {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 

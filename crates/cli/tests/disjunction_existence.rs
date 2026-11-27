@@ -6,11 +6,12 @@
 //! derived from the actual proof, recorded in the certificate, and re-checked by
 //! `:verify-cert`: an unproved branch, an out-of-range branch and an invented
 //! witness are all rejected.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::process::Output;
 
 use std_deduce_cert::{Certificate, Node, PremiseChoice};
 
@@ -19,18 +20,7 @@ const GAP: i32 = 1;
 const ERROR: i32 = 2;
 
 fn run(commands: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .args(commands)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run the CLI: {e}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run(&commands)
 }
 
 fn assert_exit(output: &Output, expected: i32) {
@@ -58,36 +48,7 @@ fn certificate_json(output: &Output) -> Certificate {
         .unwrap_or_else(|e| panic!("invalid certificate JSON:\n{e}\nstdout:\n{text}"))
 }
 
-fn temp_path(tag: &str, extension: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "std-deduce-or-exists-{}-{tag}-{n}.{extension}",
-        std::process::id()
-    ))
-}
-
-struct TempFile {
-    path: PathBuf,
-}
-
-impl TempFile {
-    fn new(tag: &str, extension: &str, contents: &str) -> Self {
-        let path = temp_path(tag, extension);
-        fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        TempFile { path }
-    }
-
-    fn path_text(&self) -> String {
-        self.path.display().to_string()
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+type TempFile = common::TempFile;
 
 fn session(file: &TempFile, commands: &[String]) -> Output {
     let mut all = vec![format!(":load {}", file.path_text())];

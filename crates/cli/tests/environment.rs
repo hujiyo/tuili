@@ -6,12 +6,12 @@
 //! run the CLI with that directory as its working directory. Cargo runs
 //! integration tests from `crates/cli`, where no `lawpacks/` exists, so a test
 //! that needs the repository registry must say so explicitly.
+mod common;
+use common::{stderr, stdout};
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
 use std_deduce_lawpack::{build_lock, scan, Lockfile, Trust, LOCK_FILE, OFFICIAL_FILE};
 
@@ -22,7 +22,7 @@ const ERROR: i32 = 2;
 const GOOD_THEORY: &str = "sort 公民\npred 好人 : 公民 → Prop\nobj 张三 : 公民\naxiom 张三是好人 : 好人 张三\n  source text \"测试\" locator \"夹具\"\n";
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::repo_root()
 }
 
 fn example(name: &str) -> String {
@@ -36,39 +36,11 @@ fn args(values: &[&str]) -> Vec<String> {
 }
 
 fn run_in(current_dir: &Path, arguments: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(arguments)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"))
+    common::run_in(current_dir, arguments)
 }
 
 fn run_repl_in(current_dir: &Path, arguments: &[String], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_std-deduce"))
-        .current_dir(current_dir)
-        .args(arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| panic!("failed to run the CLI: {error}"));
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(input.as_bytes())
-        .expect("write REPL input");
-    child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("failed to wait for the CLI: {error}"))
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    common::run_repl_in_with(current_dir, arguments, input)
 }
 
 /// Assert the exit code and that stdout contains every needle.
@@ -977,38 +949,18 @@ fn a_directory_without_lawpacks_keeps_pure_logic_files_working() {
 }
 
 struct TempDir {
-    path: PathBuf,
+    inner: common::TempDir,
 }
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "std-deduce-cli-environment-{}-{tag}-{n}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("create {}: {error}", path.display()));
-        TempDir { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
+        Self {
+            inner: common::TempDir::new(tag),
+        }
     }
 
     fn lawpacks(&self) -> PathBuf {
         self.path.join("lawpacks")
-    }
-
-    fn write(&self, relative: &str, text: &str) -> PathBuf {
-        let path = self.path.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
-        }
-        fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        path
     }
 
     fn write_pack(&self, name: &str, version: &str, trust: &str, theory: &str) -> PathBuf {
@@ -1072,8 +1024,6 @@ impl TempDir {
         self.write_whitelist();
     }
 
-    /// List every locked pack that declares `official` in `official.toml`,
-    /// using the hash the lock recorded.
     fn write_whitelist(&self) {
         let root = self.lawpacks();
         let lockfile = Lockfile::read(&root.join(LOCK_FILE)).expect("the lock exists");
@@ -1101,8 +1051,9 @@ impl TempDir {
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+impl std::ops::Deref for TempDir {
+    type Target = common::TempDir;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
