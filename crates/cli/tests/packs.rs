@@ -1072,9 +1072,11 @@ corpus = "cn.test/2018"
     let target = temp.path().join("outside.json");
     fs::write(&target, CORPUS_V2).unwrap();
     let link = corpus_dir.join("2018.json");
-    if !create_file_symlink(&target, &link) {
-        // Windows without symlink privilege: a directory exercises the same
-        // `is_file` rejection without weakening the assertion.
+    if !create_file_symlink(&target, &link) && fs::symlink_metadata(&link).is_err() {
+        // Windows can report an error from `symlink_file` after the reparse
+        // point was already created. Only fall back to a directory when the
+        // path is really absent: either way it must not be a regular file,
+        // which is what this test asserts.
         fs::create_dir_all(&link).unwrap();
     }
 
