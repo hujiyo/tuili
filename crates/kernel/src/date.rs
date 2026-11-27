@@ -375,4 +375,99 @@ mod tests {
         assert_eq!(from_ordinal(first).expect("min"), MIN);
         assert_eq!(from_ordinal(last).expect("max"), MAX);
     }
+
+    #[test]
+    fn day_steps_cross_the_year_boundary() {
+        let year_end = Date::parse("2020-12-31").expect("date");
+        assert_eq!(
+            add_days(year_end, 1).expect("one day").to_iso(),
+            "2021-01-01"
+        );
+        let first_day = Date::parse("2020-01-01").expect("date");
+        assert_eq!(
+            add_days(first_day, -1).expect("back").to_iso(),
+            "2019-12-31"
+        );
+        let leap = Date::parse("2020-02-29").expect("date");
+        assert_eq!(
+            add_days(leap, -1).expect("day before").to_iso(),
+            "2020-02-28"
+        );
+        assert_eq!(add_days(leap, 1).expect("day after").to_iso(), "2020-03-01");
+    }
+
+    #[test]
+    fn month_steps_cross_the_year_boundary_and_keep_the_day() {
+        let year_end = Date::parse("2020-12-31").expect("date");
+        assert_eq!(
+            add_months(year_end, 1).expect("month").to_iso(),
+            "2021-01-31"
+        );
+        let january = Date::parse("2021-01-31").expect("date");
+        assert_eq!(
+            add_months(january, -1).expect("month").to_iso(),
+            "2020-12-31"
+        );
+        // The day 29 is kept once the target month has room for it again.
+        let leap = Date::parse("2020-02-29").expect("date");
+        assert_eq!(add_months(leap, 1).expect("month").to_iso(), "2020-03-29");
+        let may = Date::parse("2020-05-31").expect("date");
+        assert_eq!(add_months(may, -1).expect("month").to_iso(), "2020-04-30");
+        let april = Date::parse("2020-04-30").expect("date");
+        assert_eq!(add_months(april, 1).expect("month").to_iso(), "2020-05-30");
+    }
+
+    #[test]
+    fn year_steps_handle_leap_days_in_century_years() {
+        let leap = Date::parse("2020-02-29").expect("date");
+        assert_eq!(add_years(leap, -1).expect("year").to_iso(), "2019-02-28");
+        assert_eq!(add_years(leap, -4).expect("year").to_iso(), "2016-02-29");
+        // 2100 and 1900 are common years in the proleptic Gregorian calendar.
+        assert_eq!(add_years(leap, 80).expect("year").to_iso(), "2100-02-28");
+        let century = Date::parse("2000-02-29").expect("date");
+        assert_eq!(
+            add_years(century, -100).expect("year").to_iso(),
+            "1900-02-28"
+        );
+        let year_end = Date::parse("2020-12-31").expect("date");
+        assert_eq!(add_years(year_end, 1).expect("year").to_iso(), "2021-12-31");
+    }
+
+    #[test]
+    fn every_operation_refuses_a_step_past_either_range_end() {
+        for stepped in [
+            add_days(MIN, -1),
+            add_months(MIN, -1),
+            add_years(MIN, -1),
+            add_days(MAX, 1),
+            add_months(MAX, 1),
+            add_years(MAX, 1),
+        ] {
+            assert!(stepped.is_err(), "stepping past the range must be an error");
+        }
+        // Saturating extremes of the integer argument never wrap or clamp.
+        assert!(add_days(MIN, i64::MIN).is_err());
+        assert!(add_days(MAX, i64::MAX).is_err());
+        assert!(add_months(MIN, i64::MIN).is_err());
+        assert!(add_months(MAX, i64::MAX).is_err());
+        assert!(add_years(MIN, i64::MIN).is_err());
+        assert!(add_years(MAX, i64::MAX).is_err());
+    }
+
+    #[test]
+    fn days_between_is_zero_on_the_same_day_and_signed_by_order() {
+        let day = Date::parse("2020-05-06").expect("date");
+        assert_eq!(days_between(day, day), 0);
+        // 1900 is a common year; 2000 and 2020 are leap years.
+        let from = Date::parse("1900-01-01").expect("date");
+        let to = Date::parse("1901-01-01").expect("date");
+        assert_eq!(days_between(from, to), 365);
+        let from = Date::parse("2000-01-01").expect("date");
+        let to = Date::parse("2001-01-01").expect("date");
+        assert_eq!(days_between(from, to), 366);
+        let leap = Date::parse("2020-02-29").expect("date");
+        let next = Date::parse("2020-03-01").expect("date");
+        assert_eq!(days_between(leap, next), 1);
+        assert_eq!(days_between(next, leap), -1);
+    }
 }

@@ -404,4 +404,26 @@ mod tests {
         assert!(message.contains("日期运算溢出"), "{message}");
         assert!(message.contains("1900-01-01..=9999-12-31"), "{message}");
     }
+
+    #[test]
+    fn date_operations_accept_negative_steps_and_a_zero_distance() {
+        assert_eq!(
+            Op::AddMonths
+                .apply(&[day("2020-03-31"), int(-1)])
+                .expect("months"),
+            Expr::Date(Date::parse("2020-02-29").expect("date"))
+        );
+        assert_eq!(
+            Op::AddYears
+                .apply(&[day("2020-02-29"), int(-1)])
+                .expect("years"),
+            Expr::Date(Date::parse("2019-02-28").expect("date"))
+        );
+        assert_eq!(
+            Op::DaysBetween
+                .apply(&[day("2020-05-06"), day("2020-05-06")])
+                .expect("days"),
+            Expr::Num(0)
+        );
+    }
 }
