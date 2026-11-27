@@ -93,11 +93,6 @@ impl CodeHierarchy {
         self.pairs.is_empty()
     }
 
-    /// Whether any declaration of this dimension exists.
-    pub fn has_dimension(&self, dimension: CodeDimension) -> bool {
-        self.pairs.iter().any(|(d, _, _)| *d == dimension)
-    }
-
     /// Whether `child` lies within `parent` according to the declared chain.
     ///
     /// `contains` is strict: a code does not lie within itself, and the loader

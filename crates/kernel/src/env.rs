@@ -44,30 +44,6 @@ impl SourceRef {
         self.version = v.into();
         self
     }
-    pub fn with_effective(mut self, v: impl Into<String>) -> Self {
-        self.effective = Some(v.into());
-        self
-    }
-    pub fn with_quote(mut self, v: impl Into<String>) -> Self {
-        self.quote = v.into();
-        self
-    }
-    pub fn with_url(mut self, v: impl Into<String>) -> Self {
-        self.url = v.into();
-        self
-    }
-    pub fn with_jurisdiction(mut self, v: impl Into<String>) -> Self {
-        self.jurisdiction = v.into();
-        self
-    }
-    pub fn with_retrieved_at(mut self, v: impl Into<String>) -> Self {
-        self.retrieved_at = v.into();
-        self
-    }
-    pub fn with_hash(mut self, v: impl Into<String>) -> Self {
-        self.hash = v.into();
-        self
-    }
     /// The citation in one line: `「<text><locator>」`, followed by
     /// `（<version>）` when a version is recorded. Control characters are
     /// escaped, so the result is always exactly one line.
@@ -926,9 +902,6 @@ impl Env {
     pub fn iter(&self) -> impl Iterator<Item = &Decl> {
         self.order.iter().filter_map(|n| self.decls.get(n))
     }
-    pub fn decls_ordered(&self) -> &[Name] {
-        &self.order
-    }
     pub fn len(&self) -> usize {
         self.decls.len()
     }
@@ -1655,13 +1628,6 @@ impl RuleDecl {
     pub fn open_conclusion(&self) -> Expr {
         self.open(
             &self.conclusion,
-            self.params.len() + self.plain_premise_count(),
-        )
-    }
-
-    pub fn open_unless(&self, i: usize) -> Expr {
-        self.open(
-            &self.unlesses[i],
             self.params.len() + self.plain_premise_count(),
         )
     }

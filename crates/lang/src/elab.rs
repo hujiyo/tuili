@@ -6,8 +6,6 @@
 //! on failure. Every term it hands to the kernel is then *re-checked* by the
 //! kernel; the elaborator's output is never trusted on its own.
 
-use std::collections::HashMap;
-
 use std_deduce_kernel::env::{Ctx, Env};
 use std_deduce_kernel::{name, Error, Expr};
 
@@ -58,14 +56,6 @@ impl Locals {
     /// Resolve a name to a de Bruijn index.
     pub fn lookup(&self, n: &str) -> Option<usize> {
         self.names.iter().rev().position(|x| x == n)
-    }
-    /// The local names as the kernel context needs them.
-    pub fn as_ctx(&self, types: &[Expr]) -> Ctx {
-        let mut c = Ctx::new();
-        for (i, n) in self.names.iter().enumerate() {
-            c.push(Some(name(n)), types[i].clone());
-        }
-        c
     }
 }
 
@@ -150,9 +140,4 @@ fn locals_ctx(locals: &[(String, Expr)]) -> Ctx {
 /// Build a kernel context from an elaborator telescope.
 pub fn ctx_of(locals: &[(String, Expr)]) -> Ctx {
     locals_ctx(locals)
-}
-
-/// Convenience: a map from names to kernel expressions, for `#show`.
-pub fn collect_locals(locals: &[(String, Expr)]) -> HashMap<String, Expr> {
-    locals.iter().cloned().collect()
 }

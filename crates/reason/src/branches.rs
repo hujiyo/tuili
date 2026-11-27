@@ -173,12 +173,6 @@ impl BranchCandidateScan {
     pub fn is_empty(&self) -> bool {
         self.candidates.is_empty() && self.unavailable.is_empty() && self.enabled.is_empty()
     }
-
-    /// Whether any endpoint is unusable because its `from` does not hold or
-    /// its `to` collides with an enabled declaration.
-    pub fn all_unavailable(&self) -> bool {
-        self.candidates.is_empty() && !self.unavailable.is_empty()
-    }
 }
 
 impl Reasoner<'_> {
