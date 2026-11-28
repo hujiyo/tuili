@@ -275,6 +275,24 @@ impl Parser {
         matches!(self.peek(), Tok::Ident(s) if s == kw)
     }
 
+    /// Parse zero or more `when <comparison>` clauses following a priority
+    /// target. The clauses are conjunctive; an empty list is the unconditional
+    /// edge. Each clause keeps its source position for the load-time checks.
+    fn priority_conditions(&mut self) -> PResult<Vec<PriorityCondition>> {
+        let mut conditions = Vec::new();
+        loop {
+            self.skip_newlines_in_list();
+            if !self.keyword("when") {
+                break;
+            }
+            let (line, col) = (self.here().line, self.here().col);
+            self.bump();
+            let term = self.term()?;
+            conditions.push(PriorityCondition { term, line, col });
+        }
+        Ok(conditions)
+    }
+
     pub fn program(&mut self) -> PResult<Vec<Item>> {
         let mut items = Vec::new();
         let mut namespace_seen = false;
@@ -708,6 +726,10 @@ impl Parser {
                 }
                 self.bump();
                 let loser = self.ident()?;
+                // Zero or more `when <comparison>` clauses narrow the edge to
+                // matching witness pairs; several clauses are conjunctive.
+                // Omitting them keeps the unconditional name-level edge.
+                let conditions = self.priority_conditions()?;
                 // At least one usable source is required at load time, as for
                 // a rule or an axiom; the parser only collects what is written.
                 // Each `source` may be placed on the line after the `over`
@@ -729,6 +751,7 @@ impl Parser {
                     winner,
                     loser,
                     sources,
+                    conditions,
                 })
             }
             // `territory CN-HN within CN` / `jurisdiction CN-HN within CN`: an
@@ -1149,11 +1172,15 @@ impl Parser {
                 }
                 "defeated_by" | "defeated" => {
                     self.bump();
-                    defeaters.push(Defeater::By(self.ident()?));
+                    let target = self.ident()?;
+                    let conditions = self.priority_conditions()?;
+                    defeaters.push(Defeater::By(target, conditions));
                 }
                 "prefer" => {
                     self.bump();
-                    defeaters.push(Defeater::Prefer(self.ident()?));
+                    let target = self.ident()?;
+                    let conditions = self.priority_conditions()?;
+                    defeaters.push(Defeater::Prefer(target, conditions));
                 }
                 "burden" => {
                     let (line, col) = (self.here().line, self.here().col);

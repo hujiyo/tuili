@@ -71,12 +71,23 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// record's fallback date from its issue record, never from the record's own
 /// self-reported session date.
 ///
+/// Version 15 records the instance condition of a priority edge: a `when`
+/// comparison over the winner-side and loser-side parameters (`w.<p>` / `l.<q>`)
+/// is evaluated per winner-witness × loser-witness pair. The edge record carries
+/// one condition record per clause — the template with its placeholders, the
+/// substituted instance, and the evaluated boolean (`null` when undecided) —
+/// and two new unresolved reasons separate a condition that came back false
+/// (`condition_failed`) from one that could not be decided
+/// (`condition_undecided`). The checker rebuilds each record from the
+/// environment declaration and the referenced rule-application bindings, then
+/// evaluates the comparison itself. An unconditional edge omits the field.
+///
 /// Older certificates are
 /// refused rather than read with guessed evidence: a proof that silently drops
 /// an applicability judgement, an interpretation step, a universal
 /// elimination step, an independent argument, the arithmetic step, a guard
 /// judgement, a date literal or the branch/witness choice cannot be checked.
-pub const FORMAT_VERSION: u32 = 14;
+pub const FORMAT_VERSION: u32 = 15;
 
 /// A certificate format version.
 ///

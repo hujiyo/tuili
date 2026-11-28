@@ -871,12 +871,23 @@ fn write_unresolved(
         UnresolvedReason::PriorityUnusable { .. } => {
             "声明的优先级不足以裁决（覆盖不全、双向覆盖或位于优先级环内）。".to_owned()
         }
+        UnresolvedReason::ConditionFailed { .. } => {
+            "声明的优先级条件在这组实例上不成立，该边不可用。".to_owned()
+        }
+        UnresolvedReason::ConditionUndecided { .. } => {
+            "声明的优先级条件无法判定（仍有开放参数或操作数非字面量），该边不可用。".to_owned()
+        }
     };
     out.push_str(&format!("     原因：{text}\n"));
-    if let UnresolvedReason::PriorityUnusable { declared } = reason {
-        for edge in declared {
-            out.push_str(&format!("     已声明：{}\n", priority_edge_text(edge)));
+    match reason {
+        UnresolvedReason::PriorityUnusable { declared }
+        | UnresolvedReason::ConditionFailed { declared }
+        | UnresolvedReason::ConditionUndecided { declared } => {
+            for edge in declared {
+                out.push_str(&format!("     已声明：{}\n", priority_edge_text(edge)));
+            }
         }
+        _ => {}
     }
 }
 

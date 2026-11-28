@@ -496,7 +496,7 @@ fn verify_cert_escapes_a_read_failure_path_onto_one_line() {
 #[test]
 fn verify_cert_requires_a_loaded_environment() {
     let certificate = Certificate::from_json(
-        r#"{"format_version": 14, "environment": {"profile": null, "packs": [],
+        r#"{"format_version": 15, "environment": {"profile": null, "packs": [],
             "corpora": [], "as_of": null, "jurisdiction": null},
             "interpretations": [], "nodes": [], "root": null, "alternatives": []}"#,
     )

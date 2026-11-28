@@ -6,12 +6,12 @@
 //! which is what keeps the trusted core small.
 
 use std_deduce_kernel::env::{
-    check_unique_binders, Decl, Env, PremiseDecl, PremiseKind, SourceRef,
+    check_unique_binders, Decl, Env, PremiseDecl, PremiseKind, RuleDecl, SourceRef,
 };
 use std_deduce_kernel::meta::{
     validate_date, validate_jurisdiction_code, CodeDimension, Scope, ScopeOrigin,
 };
-use std_deduce_kernel::{Error, Expr, FactIdentity};
+use std_deduce_kernel::{Error, Expr, FactIdentity, Name};
 
 use crate::ast::{Defeater, Item, PremiseKind as AstPremiseKind, ScopeSpec, Term};
 use crate::elab;
@@ -603,6 +603,7 @@ impl Library {
                     winner,
                     loser,
                     sources,
+                    conditions,
                 } => {
                     // A priority is a normative claim about two rules, and it
                     // belongs to a law package: only a module knows which
@@ -641,12 +642,17 @@ impl Library {
                             )));
                         }
                     }
+                    let edge_condition = translate_priority_conditions(&next.env, &conditions)
+                        .map_err(|e| {
+                            LoadError::new(format!("`priority {winner} over {loser}`：{e}"))
+                        })?;
                     let decl = Decl {
                         name: std_deduce_kernel::name(format!("priority:{ns}:{winner}:{loser}")),
                         kind: std_deduce_kernel::DeclKind::Priority {
                             winner: w,
                             loser: l,
                             declared_in,
+                            condition: edge_condition,
                         },
                         ty: Expr::Sort(0),
                         sources: sources.iter().map(|s| to_source((*s).clone())).collect(),
@@ -964,11 +970,25 @@ impl Library {
                                 })?;
                                 unlesses.push(e);
                             }
-                            crate::ast::Defeater::By(r) => {
-                                exceptions.push(std_deduce_kernel::name(r));
+                            crate::ast::Defeater::By(r, conds) => {
+                                let condition = translate_priority_conditions(&next.env, conds)
+                                    .map_err(|e| {
+                                        LoadError::new(format!("`rule {n}` 的 defeated_by：{e}"))
+                                    })?;
+                                exceptions.push(std_deduce_kernel::OrderedRule {
+                                    rule: std_deduce_kernel::name(r),
+                                    condition,
+                                });
                             }
-                            crate::ast::Defeater::Prefer(r) => {
-                                prefers.push(std_deduce_kernel::name(r));
+                            crate::ast::Defeater::Prefer(r, conds) => {
+                                let condition = translate_priority_conditions(&next.env, conds)
+                                    .map_err(|e| {
+                                        LoadError::new(format!("`rule {n}` 的 prefer：{e}"))
+                                    })?;
+                                prefers.push(std_deduce_kernel::OrderedRule {
+                                    rule: std_deduce_kernel::name(r),
+                                    condition,
+                                });
                             }
                         }
                     }
@@ -1678,39 +1698,57 @@ fn check_rule_targets(env: &Env, rules: &[String]) -> Result<(), String> {
         };
         for (clause, targets) in [("defeated_by", &rule.exceptions), ("prefer", &rule.prefers)] {
             for target in targets {
-                let Some(target_decl) = env.get(target) else {
+                let target_name = target.rule.as_ref();
+                let Some(target_decl) = env.get(target_name) else {
                     return Err(format!(
-                        "`rule {rule_name}` 的 {clause} 目标 `{target}` 不存在；\
+                        "`rule {rule_name}` 的 {clause} 目标 `{target_name}` 不存在；\
                          defeated_by/prefer 必须指向已加载或同文件后声明的规则"
                     ));
                 };
                 let std_deduce_kernel::DeclKind::Rule(target_rule) = &target_decl.kind else {
                     return Err(format!(
-                        "`rule {rule_name}` 的 {clause} 目标 `{target}` 不是规则；\
+                        "`rule {rule_name}` 的 {clause} 目标 `{target_name}` 不是规则；\
                          defeated_by/prefer 必须指向规则"
                     ));
                 };
                 // A rule cannot outrank itself, in either clause direction.
                 // This mirrors the top-level `priority r over r` refusal: the
                 // edge would never participate in a resolution.
-                if target.as_ref() == rule_name.as_str() {
+                if target_name == rule_name.as_str() {
                     return Err(format!(
                         "`rule {rule_name}` 的 `{clause}` 指向自己；规则不能优先于自身"
                     ));
                 }
                 if rule.declared_in == target_rule.declared_in {
+                    // Edge orientation: `defeated_by X` makes X the winner,
+                    // `prefer X` makes the declaring rule the winner.
+                    let (winner_rule, loser_rule) = match clause {
+                        "defeated_by" => (target_rule.as_ref(), rule.as_ref()),
+                        _ => (rule.as_ref(), target_rule.as_ref()),
+                    };
+                    let label = format!("`rule {rule_name}` 的 {clause} `{target_name}`");
+                    for (index, condition) in target.condition.iter().enumerate() {
+                        let clause_label = format!("{label} 的第 {} 条 when 条件", index + 1);
+                        validate_edge_condition(
+                            env,
+                            &rule_param_names(winner_rule),
+                            &rule_param_names(loser_rule),
+                            condition,
+                            &clause_label,
+                        )?;
+                    }
                     continue;
                 }
                 let (winner, loser) = match clause {
-                    "defeated_by" => (target.as_ref(), rule_name.as_str()),
-                    _ => (rule_name.as_str(), target.as_ref()),
+                    "defeated_by" => (target_name, rule_name.as_str()),
+                    _ => (rule_name.as_str(), target_name),
                 };
                 let target_ns = target_rule
                     .declared_in
                     .as_deref()
                     .unwrap_or("无 namespace（案件/示例文件）");
                 return Err(format!(
-                    "规则 `{rule_name}` 的 `{clause}` 指向了另一个包 `{target_ns}` 的规则 `{target}`；\
+                    "规则 `{rule_name}` 的 `{clause}` 指向了另一个包 `{target_ns}` 的规则 `{target_name}`；\
                      跨包优先关系必须用顶层 `priority {winner} over {loser}` 声明并写明 source，\
                      规则内子句只用于同一包内"
                 ));
@@ -1718,6 +1756,112 @@ fn check_rule_targets(env: &Env, rules: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The declared parameter names of a rule, in declaration order.
+fn rule_param_names(rule: &RuleDecl) -> Vec<Name> {
+    rule.params.iter().map(|(p, _)| p.clone()).collect()
+}
+
+/// Translate the surface terms of an edge condition into kernel terms.
+///
+/// The side placeholders `w.<p>` / `l.<q>` survive as constants; their
+/// membership in the winner/loser parameter tables is checked later, once the
+/// target rules are resolved against the completed environment. Other names
+/// are likewise kept as constants and validated in [`validate_edge_condition`].
+fn translate_priority_conditions(
+    env: &Env,
+    conds: &[crate::ast::PriorityCondition],
+) -> Result<Vec<Expr>, String> {
+    conds
+        .iter()
+        .map(|c| condition_term_to_expr(env, &c.term))
+        .collect()
+}
+
+fn condition_term_to_expr(env: &Env, term: &Term) -> Result<Expr, String> {
+    let _ = env;
+    match term {
+        Term::Ident(s) => Ok(Expr::constant(s.as_str())),
+        Term::Num(v) => Ok(Expr::Num(*v)),
+        Term::Date(d) => Ok(Expr::Date(*d)),
+        Term::App(f, a) => Ok(Expr::app(
+            condition_term_to_expr(env, f)?,
+            condition_term_to_expr(env, a)?,
+        )),
+        _ => Err("条件只能由比较、算术、字面量和两侧参数构成，不能是命题、量词或函数".to_string()),
+    }
+}
+
+/// Shape-check one edge condition against the resolved winner/loser rules.
+///
+/// The head must be a built-in comparison; every side placeholder must name a
+/// parameter that exists on its own side; a bare parameter name, a wrong
+/// `winner.`/`loser.` prefix, a premise binder or an unbound free name are
+/// refused. Closed built-in operations and declared constants are allowed.
+fn validate_edge_condition(
+    env: &Env,
+    winner_params: &[Name],
+    loser_params: &[Name],
+    condition: &Expr,
+    label: &str,
+) -> Result<(), String> {
+    if std_deduce_kernel::builtin::comparison_head(condition).is_none() {
+        return Err(format!(
+            "{label}：条件必须以比较 `less` / `le` 打头（例如 `(le w.age 18)`）"
+        ));
+    }
+    walk_condition(condition, &mut |n: &str| {
+        if let Some(rest) = n.strip_prefix("w.") {
+            if rest.is_empty() {
+                return Err(format!("{label}：侧别限定词 `w.` 后必须跟胜方参数名"));
+            }
+            if !winner_params.iter().any(|p| p.as_ref() == rest) {
+                return Err(format!(
+                    "{label}：胜方参数 `{rest}` 不存在于胜方规则的参数表；`w.{rest}` 写错了侧别或参数名"
+                ));
+            }
+            return Ok(());
+        }
+        if let Some(rest) = n.strip_prefix("l.") {
+            if rest.is_empty() {
+                return Err(format!("{label}：侧别限定词 `l.` 后必须跟败方参数名"));
+            }
+            if !loser_params.iter().any(|p| p.as_ref() == rest) {
+                return Err(format!(
+                    "{label}：败方参数 `{rest}` 不存在于败方规则的参数表；`l.{rest}` 写错了侧别或参数名"
+                ));
+            }
+            return Ok(());
+        }
+        if n.starts_with("winner.") || n.starts_with("loser.") {
+            return Err(format!(
+                "{label}：侧别限定词必须写 `w.` / `l.`，不能写 `{n}`"
+            ));
+        }
+        if env.contains(n) || std_deduce_kernel::builtin::type_of(n).is_some() {
+            return Ok(());
+        }
+        Err(format!(
+            "{label}：条件里有未绑定的自由变量 `{n}`；参数必须写成 `w.<参数>` 或 `l.<参数>`，不能裸写"
+        ))
+    })
+}
+
+fn walk_condition(
+    expr: &Expr,
+    visit: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    match expr {
+        Expr::Const(n) => visit(n.as_ref()),
+        Expr::Var(_) => Err("条件不能引用前提绑定（量词变量）".to_string()),
+        Expr::App { func, arg } => {
+            walk_condition(func, visit)?;
+            walk_condition(arg, visit)
+        }
+        Expr::Num(_) | Expr::Date(_) | Expr::Sort(_) => Ok(()),
+        _ => Err("条件不能是命题、量词、记录或函数类型".to_string()),
+    }
 }
 
 /// Validate the targets of the top-level `priority` declarations just loaded.
@@ -1736,7 +1880,7 @@ fn check_priority_targets(
 ) -> Result<(), String> {
     for (winner, loser) in priorities {
         let what = format!("`priority {winner} over {loser}`");
-        for target in [winner, loser] {
+        let resolve = |target: &str| -> Result<&RuleDecl, String> {
             let Some(decl) = env.get(target) else {
                 return Err(format!("{what}：未知规则 `{target}`"));
             };
@@ -1746,14 +1890,31 @@ fn check_priority_targets(
             let Some(target_ns) = rule.declared_in.as_deref() else {
                 return Err(format!("{what}：不能对案件文件里的规则声明优先级"));
             };
-            if Some(target_ns) == namespace {
-                continue;
-            }
-            if !imported.iter().any(|pack| pack == target_ns) {
+            if Some(target_ns) != namespace && !imported.iter().any(|pack| pack == target_ns) {
                 return Err(format!(
                     "{what}：目标规则在 `{target_ns}` 里，但本文件没有 `import {target_ns}`；\
                      跨包优先级必须显式 import 目标包"
                 ));
+            }
+            Ok(rule.as_ref())
+        };
+        let winner_rule = resolve(winner)?;
+        let loser_rule = resolve(loser)?;
+        let edge = env
+            .priorities()
+            .into_iter()
+            .find(|p| p.winner.as_ref() == *winner && p.loser.as_ref() == *loser);
+        if let Some(edge) = edge {
+            let label = format!("`priority {winner} over {loser}`");
+            for (index, condition) in edge.condition.iter().enumerate() {
+                let clause_label = format!("{label} 的第 {} 条 when 条件", index + 1);
+                validate_edge_condition(
+                    env,
+                    &rule_param_names(winner_rule),
+                    &rule_param_names(loser_rule),
+                    condition,
+                    &clause_label,
+                )?;
             }
         }
     }
@@ -2181,11 +2342,11 @@ fn check_rule(
                 let what = format!("`rule {name}` 的 unless");
                 check_term(ns, &what, &locals, t)?;
             }
-            Defeater::By(rule) => {
+            Defeater::By(rule, _) => {
                 let what = format!("`rule {name}` 的 defeated_by");
                 require_qualified_ref(ns, &what, rule)?;
             }
-            Defeater::Prefer(rule) => {
+            Defeater::Prefer(rule, _) => {
                 let what = format!("`rule {name}` 的 prefer");
                 require_qualified_ref(ns, &what, rule)?;
             }

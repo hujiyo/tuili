@@ -407,7 +407,7 @@ fn a_num_literal_serializes_as_an_exact_integer() {
     let amount_argument = &conclusion["arg"];
     assert_eq!(amount_argument["kind"], "num", "{amount_argument}");
     assert_eq!(amount_argument["value"], 5000, "{amount_argument}");
-    assert_eq!(parsed["format_version"], 14);
+    assert_eq!(parsed["format_version"], 15);
     let round_trip = Certificate::from_json(&json).expect("an exported certificate parses back");
     assert_eq!(round_trip, cert);
 }

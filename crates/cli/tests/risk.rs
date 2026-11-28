@@ -435,7 +435,7 @@ fn the_disclaimer_appears_once_in_all_four_commands_and_never_in_the_tree_or_jso
         "the certificate JSON must not contain display text\n{json}"
     );
     assert!(
-        json.contains("\"format_version\": 14"),
+        json.contains("\"format_version\": 15"),
         "the certificate stays v13\n{json}"
     );
     assert!(

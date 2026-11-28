@@ -506,7 +506,7 @@ fn cert_json_keeps_the_v14_top_level_fields_and_no_label_field() {
         ],
         "the certificate must keep exactly v14's top-level fields: {text}"
     );
-    assert_eq!(object["format_version"], 14, "{text}");
+    assert_eq!(object["format_version"], 15, "{text}");
     for unexpected in ["trust", "labels", "label", "trust_labels"] {
         assert!(
             !object.contains_key(unexpected),

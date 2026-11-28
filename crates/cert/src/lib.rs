@@ -302,9 +302,9 @@ pub use model::{
     Alternative, Assumption, Binding, Certificate, Conflict, Explicit, FactIdentity,
     GapAxiomCandidate, GapCandidate, GuardRecord, Interpretation, InterpretationDirection,
     IssueAsOfSource, IssueRecord, Metadata, Node, NodeId, ObligationKind, OpenObligation,
-    PremiseChoice, PriorityClause, PriorityEdge, PriorityOrigin, Provenance, Resolution,
-    ResolutionBasis, Side, UnresolvedReason, MAX_CERT_ASSUMPTIONS, MAX_CERT_EXPR_NODES,
-    MAX_CERT_JSON_BYTES, MAX_CERT_NODES, MAX_CERT_WITNESSES_PER_CONCLUSION,
+    PremiseChoice, PriorityClause, PriorityConditionRecord, PriorityEdge, PriorityOrigin,
+    Provenance, Resolution, ResolutionBasis, Side, UnresolvedReason, MAX_CERT_ASSUMPTIONS,
+    MAX_CERT_EXPR_NODES, MAX_CERT_JSON_BYTES, MAX_CERT_NODES, MAX_CERT_WITNESSES_PER_CONCLUSION,
 };
 pub use narrative::{render_narrative, render_narrative_with_context};
 pub use open::{

@@ -216,6 +216,10 @@ pub enum Item {
         winner: String,
         loser: String,
         sources: Vec<SourceSpec>,
+        /// Optional instance conditions (`when <comparison>` clauses), in
+        /// declaration order. Several clauses are conjunctive. Empty is the
+        /// unconditional name-level edge.
+        conditions: Vec<PriorityCondition>,
     },
     /// `#check term`
     Check(Term),
@@ -323,10 +327,22 @@ impl ScopeSpec {
 pub enum Defeater {
     /// `unless P` — the rule cannot fire when P holds.
     Unless(Term),
-    /// `defeated_by 规则名` — explicit rule-vs-rule conflict resolution.
-    By(String),
-    /// `prefer 规则名` — this rule wins over a competitor.
-    Prefer(String),
+    /// `defeated_by 规则名 [when 比较]` — explicit rule-vs-rule conflict
+    /// resolution, optionally narrowed to a witness pair by an instance
+    /// condition.
+    By(String, Vec<PriorityCondition>),
+    /// `prefer 规则名 [when 比较]` — this rule wins over a competitor,
+    /// optionally narrowed by an instance condition.
+    Prefer(String, Vec<PriorityCondition>),
+}
+
+/// One instance condition attached to a priority edge: a built-in comparison
+/// over the winner-side and loser-side parameters (`w.<p>` / `l.<q>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PriorityCondition {
+    pub term: Term,
+    pub line: usize,
+    pub col: usize,
 }
 
 /// A provenance annotation, parsed from

@@ -2597,6 +2597,7 @@ fn declaration_edge() -> PriorityEdge {
             declared_in: "o".to_owned(),
             sources: vec![citation_with_version("上位法", "第九十二条", "2023")],
         },
+        conditions: Vec::new(),
     }
 }
 
@@ -2609,6 +2610,7 @@ fn clause_edge() -> PriorityEdge {
             clause: PriorityClause::DefeatedBy,
             rule_sources: vec![citation("下位法", "第二条")],
         },
+        conditions: Vec::new(),
     }
 }
 
@@ -2621,6 +2623,7 @@ fn prefer_edge() -> PriorityEdge {
             clause: PriorityClause::Prefer,
             rule_sources: vec![citation("偏好法", "第三条")],
         },
+        conditions: Vec::new(),
     }
 }
 
@@ -2632,6 +2635,7 @@ fn cycle_edge() -> PriorityEdge {
             declared_in: "c".to_owned(),
             sources: vec![citation("甲法", "一")],
         },
+        conditions: Vec::new(),
     }
 }
 
