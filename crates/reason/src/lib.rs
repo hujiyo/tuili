@@ -3661,6 +3661,20 @@ impl<'a> Reasoner<'a> {
         edges
     }
 
+    /// Whether any declared edge between two rules carries an instance
+    /// condition. Only such conditional edges need the losing side's recorded
+    /// bindings in the certificate; an unconditional conflict keeps its
+    /// previous node set unchanged.
+    fn declared_edge_is_conditional(&self, a: &Name, b: &Name) -> bool {
+        let between = |x: &Name, y: &Name| {
+            self.declared
+                .get(&(x.clone(), y.clone()))
+                .map(|edges| edges.iter().any(|edge| !edge.condition.is_empty()))
+                .unwrap_or(false)
+        };
+        between(a, b) || between(b, a)
+    }
+
     /// Construct whatever is already ready for one conclusion, and keep its
     /// remaining witnesses for a later round.
     ///
@@ -4013,6 +4027,80 @@ impl<'a> Reasoner<'a> {
                             truncated: false,
                         },
                     );
+                }
+            }
+        }
+
+        // A conditional priority edge is judged per witness pair, so the
+        // checker needs the losing side's recorded bindings to reclose the
+        // condition. Retain the contested loser rule node only when a declared
+        // edge between the sides carries a condition; an unconditional conflict
+        // keeps its previous nodes.
+        for conflict in contested.values() {
+            let left_rules = match &conflict.left_by {
+                Provenance::Rules(rules) => rules.clone(),
+                _ => Vec::new(),
+            };
+            let right_rules = match &conflict.right_by {
+                Provenance::Rules(rules) => rules.clone(),
+                _ => Vec::new(),
+            };
+            let sides: [(&Expr, &Provenance, &[Name], &[Name]); 2] = [
+                (&conflict.left, &conflict.left_by, &left_rules, &right_rules),
+                (&conflict.right, &conflict.right_by, &right_rules, &left_rules),
+            ];
+            for (prop, provenance, own_rules, other_rules) in sides {
+                if !matches!(provenance, Provenance::Rules(_)) {
+                    continue;
+                }
+                let key = self.key_of(prop);
+                if facts.contains_key(&key) || ids.contains_key(&key) {
+                    continue;
+                }
+                let conditional = own_rules.iter().any(|rule| {
+                    other_rules
+                        .iter()
+                        .any(|other| self.declared_edge_is_conditional(rule, other))
+                });
+                if !conditional {
+                    continue;
+                }
+                let Some(candidates) = candidates_by_target.get(&key) else {
+                    continue;
+                };
+                let Some(candidate) = candidates.iter().find(|candidate| match candidate {
+                    WitnessCandidate::Rule { rule, .. } => {
+                        own_rules.iter().any(|r| r == rule)
+                    }
+                    WitnessCandidate::Axiom { .. } => false,
+                }) else {
+                    continue;
+                };
+                if !candidate
+                    .premise_keys()
+                    .iter()
+                    .all(|pk| ids.contains_key(pk))
+                {
+                    continue;
+                }
+                let (id, conclusion) = self.create_witness_node(&mut nodes, candidate, &mut ids)?;
+                ids.insert(key.clone(), id);
+                match alternatives.get_mut(&key) {
+                    Some(group) => {
+                        if !group.witnesses.contains(&id) {
+                            group.witnesses.push(id);
+                        }
+                    }
+                    None => {
+                        alternatives.insert(
+                            key.clone(),
+                            WitnessGroup {
+                                proposition: conclusion,
+                                witnesses: vec![id],
+                                truncated: false,
+                            },
+                        );
+                    }
                 }
             }
         }

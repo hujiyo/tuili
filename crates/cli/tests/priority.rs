@@ -112,6 +112,76 @@ rule pkg.bad.适用特别法 :
   source text "测试" locator "一"
 "#;
 
+// Instance-condition variant: each rule also carries an amount parameter the
+// `when` comparison reads through `w.` / `l.` placeholders.
+const VOCAB_COND: &str = r#"
+namespace pkg.vocab
+
+sort pkg.vocab.规范
+sort pkg.vocab.案件
+def pkg.vocab.金额 : Type := Int
+
+pred pkg.vocab.是本案 : pkg.vocab.案件 → Prop
+pred pkg.vocab.应适用 : pkg.vocab.规范 → pkg.vocab.案件 → Prop
+pred pkg.vocab.一般金额 : pkg.vocab.案件 → pkg.vocab.金额 → Prop
+pred pkg.vocab.特别金额 : pkg.vocab.案件 → pkg.vocab.金额 → Prop
+
+unique pkg.vocab.应适用 1
+
+obj pkg.vocab.一般法 : pkg.vocab.规范
+obj pkg.vocab.特别法 : pkg.vocab.规范
+obj pkg.vocab.甲案 : pkg.vocab.案件
+"#;
+
+const GENERAL_COND: &str = r#"
+import pkg.vocab
+namespace pkg.general
+
+rule pkg.general.适用一般法 :
+  params c : pkg.vocab.案件, a : pkg.vocab.金额
+  premise pkg.vocab.是本案 c
+  premise pkg.vocab.一般金额 c a
+  conclude pkg.vocab.应适用 pkg.vocab.一般法 c
+  source text "一般法" locator "第一条"
+"#;
+
+const SPECIAL_COND: &str = r#"
+import pkg.vocab
+namespace pkg.special
+
+rule pkg.special.适用特别法 :
+  params c : pkg.vocab.案件, a : pkg.vocab.金额
+  premise pkg.vocab.是本案 c
+  premise pkg.vocab.特别金额 c a
+  conclude pkg.vocab.应适用 pkg.vocab.特别法 c
+  source text "特别法" locator "第二条"
+"#;
+
+const ORDER_COND: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.order
+
+priority pkg.special.适用特别法 over pkg.general.适用一般法 when (le l.a w.a)
+  source text "中华人民共和国立法法" locator "第九十二条" version "2023"
+"#;
+
+fn condition_case(temp: &TempDir, general: i64, special: i64) -> PathBuf {
+    let text = format!(
+        "import pkg.vocab\nimport pkg.general\nimport pkg.special\nimport pkg.order\n\
+         axiom 事实 : pkg.vocab.是本案 pkg.vocab.甲案\n  source text \"案件材料\" locator \"一\"\n\
+         axiom 一般金额 : pkg.vocab.一般金额 pkg.vocab.甲案 {general}\n  source text \"卷宗\" locator \"一般\"\n\
+         axiom 特别金额 : pkg.vocab.特别金额 pkg.vocab.甲案 {special}\n  source text \"卷宗\" locator \"特别\"\n"
+    );
+    temp.write("case.std", &text)
+}
+
+fn install_condition_packs(temp: &TempDir) {
+    temp.package("pkg.vocab", "pkg.vocab", VOCAB_COND);
+    temp.package("pkg.general", "pkg.general", GENERAL_COND);
+    temp.package("pkg.special", "pkg.special", SPECIAL_COND);
+}
+
 fn manifest(name: &str, namespace: &str, files: &[(&str, &str)]) -> String {
     let mut text = format!(
         "[pack]\nname = \"{name}\"\nversion = \"{VERSION}\"\n\
@@ -558,4 +628,92 @@ fn a_cross_package_rule_clause_fails_the_load() {
     let err = stderr(&output);
     assert!(err.contains("跨包优先关系必须用顶层"), "{err}");
     assert!(err.contains("defeated_by"), "{err}");
+}
+
+#[test]
+fn a_holding_instance_condition_decides_and_records_its_three_parts() {
+    let temp = TempDir::new("condition-holds");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let why = load_and(&temp, &case, &format!(":why {GOAL_SPECIAL}"));
+    assert_exit(&why, PROVED);
+    let out = stdout(&why);
+    assert!(stderr(&why).is_empty(), "{}", stderr(&why));
+    assert!(out.contains("冲突（已裁决）"), "{out}");
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let certificate = certificate_value(&exported);
+    let edge = &certificate["conflicts"][0]["resolution"]["basis"]["edges"][0];
+    let records = edge["conditions"].as_array().expect("the edge records its condition");
+    assert_eq!(records.len(), 1, "{certificate}");
+    let record = &records[0];
+    assert_eq!(record["holds"], serde_json::json!(true), "{certificate}");
+    assert!(record["template"].is_object(), "{certificate}");
+    assert!(record["instance"].is_object(), "{certificate}");
+
+    let file = write_certificate(&temp, "condition-holds.json", &certificate_json(&exported));
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, PROVED);
+    assert!(
+        stdout(&verified).contains("优先关系已核验（1 条边）"),
+        "{}",
+        stdout(&verified)
+    );
+}
+
+#[test]
+fn a_failed_instance_condition_leaves_the_conflict_unresolved() {
+    let temp = TempDir::new("condition-failed");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    // Winner's amount (3000) is not at least the loser's (9000): `le l.a w.a`
+    // is false, so the conditional edge cannot cover this pair.
+    let case = condition_case(&temp, 9000, 3000);
+
+    let why = load_and(&temp, &case, &format!(":why {GOAL_SPECIAL}"));
+    assert_exit(&why, UNRESOLVED);
+    let out = stdout(&why);
+    assert!(out.contains("冲突未决"), "{out}");
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, UNRESOLVED);
+    let certificate = certificate_value(&exported);
+    let reason = &certificate["conflicts"][0]["resolution"]["reason"];
+    assert_eq!(reason["kind"], "condition_failed", "{certificate}");
+    let declared = reason["declared"].as_array().expect("declared edges recorded");
+    assert_eq!(declared.len(), 1, "{certificate}");
+    let record = &declared[0]["conditions"][0];
+    assert_eq!(record["holds"], serde_json::json!(false), "{certificate}");
+
+    let file = write_certificate(&temp, "condition-failed.json", &certificate_json(&exported));
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, UNRESOLVED);
+}
+
+#[test]
+fn a_tampered_condition_hold_fails_the_certificate_check() {
+    let temp = TempDir::new("condition-tamper");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let tampered = certificate_json(&exported).replace(
+        "\"holds\": true",
+        "\"holds\": false",
+    );
+    assert_ne!(tampered, certificate_json(&exported), "the hold must be tampered");
+    let file = write_certificate(&temp, "condition-tamper.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    let out = stdout(&verified);
+    assert!(out.contains("逻辑校验：失败"), "{out}");
 }

@@ -5084,7 +5084,13 @@ fn validate_resolution(
                             .to_owned(),
                     ));
                 }
-                if priority.beats(&left, &right) || priority.beats(&right, &left) {
+                let left_covers =
+                    side_covered(env, cert, conflict, Side::Left, &left, &right, priority)
+                        .map_err(fail)?;
+                let right_covers =
+                    side_covered(env, cert, conflict, Side::Right, &right, &left, priority)
+                        .map_err(fail)?;
+                if left_covers || right_covers {
                     return Err(fail(
                         "按环境重算，一侧已能完整覆盖另一侧，应判为已裁决".to_owned(),
                     ));
@@ -5119,7 +5125,13 @@ fn validate_resolution(
                     })?;
                     validate_edge_conditions(env, cert, conflict, winner_side, edge, templates)?;
                 }
-                if priority.beats(&left, &right) || priority.beats(&right, &left) {
+                let left_covers =
+                    side_covered(env, cert, conflict, Side::Left, &left, &right, priority)
+                        .map_err(fail)?;
+                let right_covers =
+                    side_covered(env, cert, conflict, Side::Right, &right, &left, priority)
+                        .map_err(fail)?;
+                if left_covers || right_covers {
                     return Err(fail(
                         "按环境重算，一侧已能完整覆盖另一侧，应判为已裁决".to_owned(),
                     ));
@@ -5344,6 +5356,84 @@ fn validate_edge_conditions(
         }
     }
     Ok(())
+}
+
+/// Whether one winner rule covers one loser rule under the environment's
+/// declared edges, recomputing each conditional edge from the cited witness
+/// bindings. An unconditional edge covers the pair; a conditional one covers
+/// only when every clause evaluates to true for this pair.
+fn pair_covered(
+    env: &Env,
+    cert: &Certificate,
+    conflict: &Conflict,
+    winner_side: Side,
+    winner_rule: &str,
+    loser_rule: &str,
+    graph: &PriorityGraph,
+) -> Result<bool, String> {
+    if !graph.is_effective(winner_rule, loser_rule) {
+        return Ok(false);
+    }
+    let Some(declarations) =
+        graph.declared.get(&(winner_rule.to_owned(), loser_rule.to_owned()))
+    else {
+        return Ok(false);
+    };
+    let template_lists = graph
+        .templates
+        .get(&(winner_rule.to_owned(), loser_rule.to_owned()));
+    let (winner_prop, loser_prop) = match winner_side {
+        Side::Left => (&conflict.left, &conflict.right),
+        Side::Right => (&conflict.right, &conflict.left),
+    };
+    let winner_bindings = side_witness_bindings(env, cert, winner_prop, winner_rule)?;
+    let loser_bindings = side_witness_bindings(env, cert, loser_prop, loser_rule)?;
+    for (index, _edge) in declarations.iter().enumerate() {
+        let templates = template_lists
+            .and_then(|lists| lists.get(index))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if templates.is_empty() {
+            return Ok(true);
+        }
+        let mut all_true = true;
+        for template in templates {
+            let instance = close_condition(template, &winner_bindings, &loser_bindings);
+            let evaluated = evaluate_arithmetic(env, &instance)
+                .map_err(|error| format!("条件实例无法求值：{error}"))?;
+            if std_deduce_kernel::builtin::truth_value(&evaluated) != Some(true) {
+                all_true = false;
+                break;
+            }
+        }
+        if all_true {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether every winner witness rule covers every loser witness rule.
+fn side_covered(
+    env: &Env,
+    cert: &Certificate,
+    conflict: &Conflict,
+    winner_side: Side,
+    winners: &[String],
+    losers: &[String],
+    graph: &PriorityGraph,
+) -> Result<bool, String> {
+    if winners.is_empty() || losers.is_empty() {
+        return Ok(false);
+    }
+    for winner in winners {
+        for loser in losers {
+            if !pair_covered(env, cert, conflict, winner_side, winner, loser, graph)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Compare two lists of priority edges as multisets, independent of order.
