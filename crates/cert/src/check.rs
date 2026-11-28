@@ -4914,14 +4914,27 @@ fn validate_resolution(
                         }
                     }
                 }
-                if !priority.beats(winners, losers) {
+                let loser_side = match winner {
+                    Side::Left => Side::Right,
+                    Side::Right => Side::Left,
+                };
+                // Coverage is recomputed per winner-witness × loser-witness
+                // pair: a conditional edge covers a pair only when every clause
+                // evaluates to true on that pair. The cycle filter and
+                // reachability still run on the name-level graph; only the
+                // "does this edge cover this pair" judgement is conditional.
+                if !side_covered(env, cert, conflict, *winner, winners, losers, priority)
+                    .map_err(fail)?
+                {
                     return Err(fail(
-                        "按环境的优先关系重算，胜方没有完整覆盖败方，不能判为已裁决".to_owned(),
+                        "按环境重算，胜方没有逐见证对完整覆盖败方：不能判为已裁决".to_owned(),
                     ));
                 }
-                if priority.beats(losers, winners) {
+                if side_covered(env, cert, conflict, loser_side, losers, winners, priority)
+                    .map_err(fail)?
+                {
                     return Err(fail(
-                        "按环境的优先关系重算，败方也完整覆盖了胜方：双方互斥，不能判出一方胜出"
+                        "按环境重算，败方也逐见证对覆盖了胜方：双方互斥，不能判出一方胜出"
                             .to_owned(),
                     ));
                 }
@@ -5200,14 +5213,21 @@ fn rule_side(
 /// with `rule`, and return its parameter bindings. The checker only reads
 /// nodes the certificate already records; it does not re-run the reasoner or
 /// fall back to a main witness.
-fn side_witness_bindings(
+/// All recorded rule-application witnesses that derive `proposition` with
+/// `rule`, each with its parameter bindings. A witness is identified by the
+/// triple proposition + rule name + binding structure; when the same rule
+/// fires under several bindings, every distinct binding set is returned so
+/// the caller can lock onto the one its recorded instance closes to, instead
+/// of guessing the first or last match.
+fn side_witness_sets(
     env: &Env,
     cert: &Certificate,
     proposition: &CertExpr,
     rule: &str,
-) -> Result<Vec<(String, Expr)>, String> {
+) -> Result<Vec<Vec<(String, Expr)>>, String> {
     let prop = Expr::from(proposition);
-    let mut found: Option<Vec<(String, Expr)>> = None;
+    let mut sets: Vec<Vec<(String, Expr)>> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     for node in &cert.nodes {
         let Node::RuleApplication {
             rule: node_rule,
@@ -5228,18 +5248,30 @@ fn side_witness_bindings(
         if !same {
             continue;
         }
-        let values = bindings
+        let values: Vec<(String, Expr)> = bindings
             .iter()
             .map(|binding| (binding.parameter.clone(), Expr::from(&binding.value)))
             .collect();
-        found = Some(values);
+        let key = binding_set_key(&values);
+        if seen.insert(key) {
+            sets.push(values);
+        }
     }
-    found.ok_or_else(|| {
-        format!(
-            "定位不到规则 `{rule}` 在结论「{}」下的见证节点：无法复核实例条件绑定",
-            print_expr(&prop)
-        )
-    })
+    Ok(sets)
+}
+
+/// Structural dedup key for a binding list: parameter names sorted, each
+/// value compared by its expression key. Reordering bindings does not create
+/// a second witness.
+fn binding_set_key(bindings: &[(String, Expr)]) -> String {
+    let mut pairs: Vec<(&String, &Expr)> =
+        bindings.iter().map(|(name, value)| (name, value)).collect();
+    pairs.sort_by_key(|(name, _)| *name);
+    pairs
+        .iter()
+        .map(|(name, value)| format!("{name}={}", expression_key(value)))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Substitute the closed bindings of the two witnesses into an edge condition
@@ -5316,9 +5348,57 @@ fn validate_edge_conditions(
         Side::Left => (&conflict.left, &conflict.right),
         Side::Right => (&conflict.right, &conflict.left),
     };
-    let winner_bindings =
-        side_witness_bindings(env, cert, winner_prop, &edge.winner).map_err(fail)?;
-    let loser_bindings = side_witness_bindings(env, cert, loser_prop, &edge.loser).map_err(fail)?;
+    let winner_sets = side_witness_sets(env, cert, winner_prop, &edge.winner).map_err(fail)?;
+    let loser_sets = side_witness_sets(env, cert, loser_prop, &edge.loser).map_err(fail)?;
+    if winner_sets.is_empty() {
+        return Err(fail(format!(
+            "定位不到规则 `{}` 在胜方结论「{}」下的见证节点：无法复核实例条件绑定",
+            edge.winner,
+            print_expr(&Expr::from(winner_prop))
+        )));
+    }
+    if loser_sets.is_empty() {
+        return Err(fail(format!(
+            "定位不到规则 `{}` 在败方结论「{}」下的见证节点：无法复核实例条件绑定",
+            edge.loser,
+            print_expr(&Expr::from(loser_prop))
+        )));
+    }
+    // Lock the specific winner/loser witness pair whose bindings close the
+    // first recorded instance. When the same rule fires under several
+    // bindings, the structural instance match disambiguates the pair; the
+    // checker never guesses the first or last node, and a swapped side binding
+    // cannot reproduce the recorded instance.
+    let locked_pair: Option<(Vec<(String, Expr)>, Vec<(String, Expr)>)> =
+        match edge.conditions.first().zip(templates.first()) {
+            Some((first_record, first_template)) => {
+                let recorded_instance = expression_key(&Expr::from(&first_record.instance));
+                let mut matched: Option<(Vec<(String, Expr)>, Vec<(String, Expr)>)> = None;
+                for winner in &winner_sets {
+                    for loser in &loser_sets {
+                        let closed = close_condition(first_template, winner, loser);
+                        if expression_key(&closed) == recorded_instance {
+                            matched = Some((winner.clone(), loser.clone()));
+                            break;
+                        }
+                    }
+                    if matched.is_some() {
+                        break;
+                    }
+                }
+                Some(matched.ok_or_else(|| {
+                    fail(format!(
+                        "定位不到规则 `{}` / `{}` 与证书记录实例一致的见证绑定：条件绑定串侧或被调换",
+                        edge.winner, edge.loser
+                    ))
+                })?)
+            }
+            None => None,
+        };
+    let (winner_bindings, loser_bindings) = match locked_pair {
+        Some(pair) => pair,
+        None => (winner_sets[0].clone(), loser_sets[0].clone()),
+    };
     for (index, (record, template)) in edge.conditions.iter().zip(templates).enumerate() {
         let position = index + 1;
         if expression_key(&Expr::from(&record.template)) != expression_key(template) {
@@ -5384,31 +5464,61 @@ fn pair_covered(
         Side::Left => (&conflict.left, &conflict.right),
         Side::Right => (&conflict.right, &conflict.left),
     };
-    let winner_bindings = side_witness_bindings(env, cert, winner_prop, winner_rule)?;
-    let loser_bindings = side_witness_bindings(env, cert, loser_prop, loser_rule)?;
-    for (index, _edge) in declarations.iter().enumerate() {
-        let templates = template_lists
+    // An unconditional declaration covers the rule pair at the name level;
+    // witness bindings are irrelevant to it, so a certificate that records
+    // no rule-application nodes still checks. Only conditional declarations
+    // need the cited bindings to be reclosed per witness pair.
+    let unconditional = declarations.iter().enumerate().any(|(index, _)| {
+        template_lists
             .and_then(|lists| lists.get(index))
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        if templates.is_empty() {
-            return Ok(true);
-        }
-        let mut all_true = true;
-        for template in templates {
-            let instance = close_condition(template, &winner_bindings, &loser_bindings);
-            let evaluated = evaluate_arithmetic(env, &instance)
-                .map_err(|error| format!("条件实例无法求值：{error}"))?;
-            if std_deduce_kernel::builtin::truth_value(&evaluated) != Some(true) {
-                all_true = false;
-                break;
+            .map_or(true, |templates| templates.is_empty())
+    });
+    if unconditional {
+        return Ok(true);
+    }
+    let winner_sets = side_witness_sets(env, cert, winner_prop, winner_rule)?;
+    let loser_sets = side_witness_sets(env, cert, loser_prop, loser_rule)?;
+    if winner_sets.is_empty() || loser_sets.is_empty() {
+        return Err(format!(
+            "定位不到规则 `{winner_rule}` / `{loser_rule}` 的见证节点：无法复核实例条件覆盖"
+        ));
+    }
+    // Universal coverage: every winner witness instance must cover every loser
+    // witness instance. The same rule firing under several bindings produces
+    // several witness sets; each binding pair is judged independently.
+    for winner in &winner_sets {
+        for loser in &loser_sets {
+            let mut covered = false;
+            for (index, _edge) in declarations.iter().enumerate() {
+                let templates = template_lists
+                    .and_then(|lists| lists.get(index))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if templates.is_empty() {
+                    covered = true;
+                    break;
+                }
+                let mut all_true = true;
+                for template in templates {
+                    let instance = close_condition(template, winner, loser);
+                    let evaluated = evaluate_arithmetic(env, &instance)
+                        .map_err(|error| format!("条件实例无法求值：{error}"))?;
+                    if std_deduce_kernel::builtin::truth_value(&evaluated) != Some(true) {
+                        all_true = false;
+                        break;
+                    }
+                }
+                if all_true {
+                    covered = true;
+                    break;
+                }
+            }
+            if !covered {
+                return Ok(false);
             }
         }
-        if all_true {
-            return Ok(true);
-        }
     }
-    Ok(false)
+    Ok(true)
 }
 
 /// Whether every winner witness rule covers every loser witness rule.
