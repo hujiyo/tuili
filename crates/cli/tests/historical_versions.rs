@@ -352,7 +352,7 @@ fn the_certificate_names_the_historical_versions_in_the_obligation() {
     // `no_priority`; only its description mentions the versions.
     assert_eq!(
         certificate["format_version"],
-        serde_json::Value::from(13),
+        serde_json::Value::from(14),
         "{certificate}"
     );
     let obligations = certificate["open_obligations"]

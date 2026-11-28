@@ -141,6 +141,7 @@ fn certificate(nodes: Vec<Node>, root: usize, assumptions: Vec<Assumption>) -> C
     Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Unrecorded,
+        issues: Vec::new(),
         assumptions,
         interpretations: Vec::new(),
         nodes,

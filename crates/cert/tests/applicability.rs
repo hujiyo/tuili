@@ -10,8 +10,8 @@
 use std_deduce_cert::{
     check, judge_applicability, Alternative, ApplicabilityAnchor, ApplicabilityVerdict, Assumption,
     Binding, CertExpr, Certificate, EnvironmentIdentity, EnvironmentRecord, Explicit, ExplicitText,
-    FactIdentity, GapCandidate, Metadata, Node, ObligationKind, OpenObligation, RuleApplicability,
-    Source,
+    FactIdentity, GapCandidate, IssueAsOfSource, IssueRecord, Metadata, Node, ObligationKind,
+    OpenObligation, RuleApplicability, Source,
 };
 use std_deduce_kernel::{name, Env};
 use std_deduce_lang::Library;
@@ -233,9 +233,10 @@ fn certificate(
             _ => None,
         })
         .collect();
-    Certificate {
+    let mut certificate = Certificate {
         format_version: std_deduce_cert::FormatVersion::CURRENT,
         environment,
+        issues: Vec::new(),
         assumptions,
         interpretations: Vec::new(),
         nodes,
@@ -244,7 +245,27 @@ fn certificate(
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),
+    };
+    // A recorded certificate must carry the stamped issue record, matching the
+    // session identity's `as_of` as a `default`-source date.
+    if let EnvironmentIdentity::Recorded(record) = &certificate.environment {
+        let proposition = certificate
+            .root
+            .and_then(|id| certificate.node_proposition(id).ok())
+            .cloned()
+            .expect("the root node states a proposition");
+        certificate.issues = vec![IssueRecord {
+            proposition,
+            as_of: record
+                .as_of
+                .as_deref()
+                .map(ToOwned::to_owned)
+                .map(Explicit::some)
+                .unwrap_or_else(Explicit::none),
+            as_of_source: IssueAsOfSource::Default,
+        }];
     }
+    certificate
 }
 
 /// The event-time certificate: one registered fact and one applicable rule
@@ -639,4 +660,49 @@ fn a_candidate_with_a_tampered_date_is_rejected() {
     let error = reject(&certificate, &env);
     assert_eq!(error.node, Some(0), "{error}");
     assert!(error.message.contains("dates[0].date"), "{error}");
+}
+
+#[test]
+fn a_recorded_certificate_must_stamp_at_least_one_issue() {
+    let env = env_from(EVENT_TIME_ENV);
+    let mut certificate = event_time_certificate(&env);
+    certificate.issues.clear();
+    let error = reject(&certificate, &env);
+    assert_eq!(error.node, None, "{error}");
+    assert!(error.message.contains("顶层 issues 为空"), "{error}");
+}
+
+#[test]
+fn an_explicit_issue_must_state_its_date() {
+    let env = env_from(EVENT_TIME_ENV);
+    let mut certificate = event_time_certificate(&env);
+    certificate.issues[0].as_of_source = IssueAsOfSource::Explicit;
+    certificate.issues[0].as_of = Explicit::none();
+    let error = reject(&certificate, &env);
+    assert_eq!(error.node, None, "{error}");
+    assert!(error.message.contains("显式争点必须给出"), "{error}");
+}
+
+#[test]
+fn a_default_issue_must_match_the_session_as_of() {
+    let env = env_from(EVENT_TIME_ENV);
+    let mut certificate = event_time_certificate(&env);
+    certificate.issues[0].as_of = Explicit::some("2022-01-01".to_owned());
+    let error = reject(&certificate, &env);
+    assert_eq!(error.node, None, "{error}");
+    assert!(
+        error.message.contains("与环境记录的 as_of 不一致"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_issue_date_must_be_a_real_calendar_date() {
+    let env = env_from(EVENT_TIME_ENV);
+    let mut certificate = event_time_certificate(&env);
+    certificate.issues[0].as_of = Explicit::some("2022-02-30".to_owned());
+    certificate.issues[0].as_of_source = IssueAsOfSource::Explicit;
+    let error = reject(&certificate, &env);
+    assert_eq!(error.node, None, "{error}");
+    assert!(error.message.contains("as_of"), "{error}");
 }

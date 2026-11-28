@@ -660,6 +660,9 @@ fn a_changed_environment_asof_with_the_same_value_verifies() {
     let theory = root.write("case.std", EVENT_TIME_THEORY);
     let (mut certificate, _) = generate(&root, &["--jurisdiction", "CN"], &theory, "结论 甲");
     certificate["environment"]["as_of"] = serde_json::Value::from("2026-11-23");
+    // The default issue date inherits the same declared session value, so the
+    // stamped record must follow the environment identity when it is edited.
+    certificate["issues"][0]["as_of"] = serde_json::Value::from("2026-11-23");
     let path = write_certificate(&root, "edited-identity", &certificate);
     let checked = verify(
         &root,
@@ -787,6 +790,11 @@ rule 后规 :
     let certificate = Certificate {
         format_version: std_deduce_cert::FormatVersion::CURRENT,
         environment: EnvironmentIdentity::none(),
+        issues: vec![std_deduce_cert::IssueRecord {
+            proposition: atom("结论"),
+            as_of: std_deduce_cert::Explicit::none(),
+            as_of_source: std_deduce_cert::IssueAsOfSource::Default,
+        }],
         assumptions: vec![Assumption {
             proposition: atom("其他"),
             identity: FactIdentity::UserAsserted,
@@ -838,4 +846,141 @@ rule 后规 :
     let out = stdout(&checked);
     assert!(out.contains("逻辑校验：通过"), "{out}");
     assert!(out.contains("内核证明：通过"), "{out}");
+}
+
+/// The same case, asked twice with different explicit issue dates, gets two
+/// different but explainable verdicts. The rule came into force on
+/// 2021-01-01 and the premise facts carry no event time, so the issue date is
+/// the only behaviour time: a query dated after entry is applicable, one dated
+/// before it is inapplicable. Each certificate records its own issue date with
+/// an `explicit` provenance, and the session default stays empty.
+#[test]
+fn two_issues_with_different_explicit_asof_get_different_verdicts() {
+    let root = TempRoot::new("two-issues");
+    let theory = root.write("case.std", NO_EVENT_TIME_THEORY);
+
+    let later = root.session(
+        &[],
+        &[
+            format!(":load {}", theory.display()),
+            ":cert 结论 甲 --as-of 2022-01-01".to_owned(),
+        ],
+    );
+    assert_exit(&later, PROVED);
+    let later_cert = certificate_json(&later);
+    let later_issue = &later_cert["issues"][0];
+    assert_eq!(later_issue["as_of"], "2022-01-01");
+    assert_eq!(later_issue["as_of_source"], "explicit");
+    assert!(later_cert["environment"]["as_of"].is_null());
+    let later_record = &later_cert["nodes"][1]["applicability"];
+    assert_eq!(later_record["verdict"], "applicable");
+    assert_eq!(later_record["basis"]["dates"][0]["date"], "2022-01-01");
+    assert_eq!(
+        later_record["basis"]["dates"][0]["query_date_fallback"],
+        true
+    );
+
+    let later_path = write_certificate(&root, "later", &later_cert);
+    let checked = verify(&root, &[], &theory, &later_path);
+    assert_exit(&checked, PROVED);
+    let out = stdout(&checked);
+    assert!(out.contains("逻辑校验：通过"), "{out}");
+
+    let earlier = root.session(
+        &[],
+        &[
+            format!(":load {}", theory.display()),
+            ":cert 结论 甲 --as-of 2019-06-01".to_owned(),
+        ],
+    );
+    assert_exit(&earlier, GAP);
+    let earlier_cert = certificate_json(&earlier);
+    let earlier_issue = &earlier_cert["issues"][0];
+    assert_eq!(earlier_issue["as_of"], "2019-06-01");
+    assert_eq!(earlier_issue["as_of_source"], "explicit");
+    let earlier_record = &root_node(&earlier_cert)["candidates"][0]["applicability"];
+    assert_eq!(earlier_record["verdict"], "inapplicable");
+    assert_eq!(earlier_record["basis"]["dates"][0]["date"], "2019-06-01");
+}
+
+/// No issue date, no session date, and no event time: the instance is judged
+/// `unchecked / no_case_date`. An unchecked instance still fires (excluding a
+/// rule without evidence would itself be a guess), so the root proves, but the
+/// certificate records an explicit null issue date with a `default` provenance
+/// and must not invent a behaviour date.
+#[test]
+fn no_issue_date_and_no_session_date_stays_undecided_without_a_guess() {
+    let root = TempRoot::new("no-date");
+    let theory = root.write("case.std", NO_EVENT_TIME_THEORY);
+
+    let output = root.session(
+        &[],
+        &[
+            format!(":load {}", theory.display()),
+            ":cert 结论 甲".to_owned(),
+        ],
+    );
+    assert_exit(&output, PROVED);
+    let certificate = certificate_json(&output);
+    let issue = &certificate["issues"][0];
+    assert!(issue["as_of"].is_null());
+    assert_eq!(issue["as_of_source"], "default");
+    assert!(certificate["environment"]["as_of"].is_null());
+
+    let record = &root_node(&certificate)["applicability"];
+    assert_eq!(record["verdict"], "unchecked");
+    assert_eq!(
+        record["reason"]["detail"]["kind"], "no_case_date",
+        "an instance without any event time and no fallback date must not be judged:\n{certificate}"
+    );
+    assert!(
+        record["basis"]["dates"].as_array().unwrap().is_empty(),
+        "no behaviour date may be invented:\n{certificate}"
+    );
+    assert!(record["basis"]["session"]["as_of"].is_null());
+}
+
+/// A date stated on the query wins over the session `:asof` as the issue's
+/// fallback. The session value is still recorded on the environment identity
+/// (the old global behavior is unchanged), while the issue record marks its
+/// own date `explicit`.
+#[test]
+fn explicit_issue_asof_overrides_the_session_default() {
+    let root = TempRoot::new("issue-override");
+    let theory = root.write("case.std", NO_EVENT_TIME_THEORY);
+
+    let options = ["--as-of", "2019-06-01"];
+    let output = root.session(
+        &options,
+        &[
+            format!(":load {}", theory.display()),
+            ":cert 结论 甲 --as-of 2022-01-01".to_owned(),
+        ],
+    );
+    assert_exit(&output, PROVED);
+    let certificate = certificate_json(&output);
+    let issue = &certificate["issues"][0];
+    assert_eq!(issue["as_of"], "2022-01-01");
+    assert_eq!(issue["as_of_source"], "explicit");
+    assert_eq!(
+        certificate["environment"]["as_of"], "2019-06-01",
+        "the session default is still stamped on the environment identity:\n{certificate}"
+    );
+    let record = &certificate["nodes"][1]["applicability"];
+    assert_eq!(record["verdict"], "applicable");
+    assert_eq!(record["basis"]["dates"][0]["date"], "2022-01-01");
+}
+
+/// A forged issue date that does not match the recomputed fallback is rejected
+/// by the logical layer: the checker reads the issue record, not the
+/// applicability record's self-reported session date.
+#[test]
+fn a_forged_issue_date_is_rejected_by_the_logical_check() {
+    let root = TempRoot::new("forged-issue-date");
+    let theory = root.write("case.std", NO_EVENT_TIME_THEORY);
+    let options = ["--as-of", "2022-01-01"];
+    let (mut certificate, _) = generate(&root, &options, &theory, "结论 甲");
+    certificate["issues"][0]["as_of"] = serde_json::Value::from("2019-06-01");
+    let err = reject_edit(&root, &options, &theory, &certificate);
+    assert!(err.contains("as_of"), "{err}");
 }

@@ -34,7 +34,11 @@
 //! jurisdiction code; `:asof` / `:jurisdiction` print or replace
 //! the same session values and report whether they came from the command line
 //! or a session command. They are stamped into a `:cert` certificate and
-//! compared exactly by `:verify-cert`. `:jurisdiction` is the case's legal
+//! compared exactly by `:verify-cert`. A query may also carry its own trailing
+//! `--as-of <YYYY-MM-DD>` for that one issue; it overrides the session date as
+//! the applicability fallback and is recorded on the certificate's issue
+//! record with an `explicit` provenance, while a date inherited from the
+//! session is recorded as `default`. `:jurisdiction` is the case's legal
 //! system in the applicability judgement; `:asof` is only a fallback when the
 //! judged rule instance references no fact with an occurrence time. If the
 //! loaded rules name two or more jurisdictions and the session has no
@@ -53,7 +57,7 @@
 //! while a rule judged *unchecked* (no evidence at all) keeps firing and every
 //! conclusion line it produces carries `适用性未判定（…）`. The verdict and
 //! the event times/places it relied on are printed on the conclusion line; a
-//! gap's candidates are listed by `:gap` and `:applicability`. Certificate v13
+//! gap's candidates are listed by `:gap` and `:applicability`. Certificate v14
 //! records the verdict, its basis and its reason on every rule application and
 //! gap candidate, and `:verify-cert` recomputes it from the environment
 //! declaration and the certificate's own inputs.
@@ -98,7 +102,7 @@
 //! without affecting explicit imports; `--profile` selects a profile by name or
 //! alias. The preload lines are printed only after the whole load commits, so a
 //! failed file never claims that the environment loaded. The profile and the
-//! packs it loaded are session objects, but a certificate v13 records the
+//! packs it loaded are session objects, but a certificate v14 records the
 //! environment identity it was produced in: the profile, the as-of date, the
 //! jurisdiction code and the loaded packs/corpora. `:cert` stamps it before
 //! writing, and `:verify-cert` compares it with the current environment before
@@ -129,7 +133,7 @@
 //! be instantiated with closed values: a queried goal that no rule or fact
 //! proves demands one instance, and a rule premise that is already closed under
 //! the bindings collected so far demands one during saturation. Every instance
-//! is a derived `axiom_instance` step in certificate v13, never an assumption;
+//! is a derived `axiom_instance` step in certificate v14, never an assumption;
 //! `:why` prints the universal fact, its identity and the binding, and
 //! `:verify-cert` recomputes the conclusion from the declaration. `:gap` lists
 //! the universal facts that unify with a goal, with the values an instance
@@ -158,7 +162,7 @@
 //! :interpret [list]       list declared interpretations and their state
 //! :interpret enable <id>  enable one interpretation for later queries
 //! :interpret disable <id> disable it again (the default is off)
-//! :why <term>             derive, print the certificate's tree, and check it
+//! :why <term> [--as-of <date>]  derive, print the certificate's tree, and check it
 //! :explain <term>         derive, print a Chinese because-so explanation, and
 //!                         check the same certificate
 //! :labels <term>          derive and print the certificate's full trust labels
@@ -169,7 +173,7 @@
 //! :issues                 list every conclusion the current facts can contest
 //! :applicability [term]   list temporal/spatial verdicts: every rule, or the
 //!                         rules the goal's derivation or gap tree uses
-//! :cert <term>            derive and print the goal's certificate JSON
+//! :cert <term> [--as-of <date>]  derive and print the goal's certificate JSON
 //! :verify-cert <file> [goal]
 //!                         check a certificate, optionally bound to a goal
 //! :packs [dir]            list the legal-pack manifests under a directory
@@ -398,7 +402,7 @@
 //! certificate proves the root under strict facts and leaves no root-relevant
 //! obligation — it is not a claim that the conclusion is legally correct.
 //! `:cert` JSON has no label field; the five labels are a derived view of the
-//! recorded proof, and the v13 witness table does not change them.
+//! recorded proof, and the v14 witness table does not change them.
 //!
 //! A derived conclusion can have several independent witnesses. `:why` still
 //! expands one main tree, then prints `另有 N 条独立推导。` when the root's
@@ -617,11 +621,11 @@ use std::path::{Path, PathBuf};
 use std_deduce_lang::ast::Item;
 
 use std_deduce_cert::{
-    derive_risk, derive_trust, render_narrative_with_context, render_with_annotations, Certificate,
-    CheckReport, EnvironmentDifference, EnvironmentIdentity, EnvironmentRecord, KernelProofReport,
-    Node as CertNode, ObligationKind, OpenObligation, PriorityClause, PriorityEdge, PriorityOrigin,
-    ResolutionBasis, RiskReport, Source, TrustLabel, TrustLevel, TrustReport,
-    LOCAL_EXTENSION_OBLIGATION_ID,
+    derive_risk, derive_trust, render_narrative_with_context, render_with_annotations, CertExpr,
+    Certificate, CheckReport, EnvironmentDifference, EnvironmentIdentity, EnvironmentRecord,
+    Explicit, IssueAsOfSource, IssueRecord, KernelProofReport, Node as CertNode, ObligationKind,
+    OpenObligation, PriorityClause, PriorityEdge, PriorityOrigin, ResolutionBasis, RiskReport,
+    Source, TrustLabel, TrustLevel, TrustReport, LOCAL_EXTENSION_OBLIGATION_ID,
 };
 use std_deduce_kernel::conv::convertible;
 use std_deduce_kernel::env::{escape_control, Ctx, Decl, DeclKind, Env, FactIdentity, SourceRef};
@@ -1097,9 +1101,111 @@ impl Session {
     /// territory is compared with them before it may fire. They still never
     /// filter a rule by themselves; the judgement and its recorded reasons do.
     fn reasoner(&self) -> Result<Reasoner<'_>, String> {
+        self.reasoner_for(None)
+    }
+
+    /// Build a reasoner with the session's enabled interpretations and its
+    /// legal as-of date and jurisdiction.
+    ///
+    /// `issue_as_of`, when given, is the reference date stated for this query's
+    /// issue: it overrides the session `:asof` as the applicability fallback for
+    /// instances whose premise facts record no event time. The session values
+    /// are still reference values of the judgement; neither one filters a
+    /// rule by itself.
+    fn reasoner_for(&self, issue_as_of: Option<&str>) -> Result<Reasoner<'_>, String> {
         let mut reasoner = configured_reasoner(&self.lib.env, &self.enabled_interpretations)?;
         reasoner.set_session_scope(self.environment.as_of(), self.environment.jurisdiction());
+        reasoner.set_issue_as_of(issue_as_of);
         Ok(reasoner)
+    }
+
+    /// Split a query argument into the goal text and an optional issue-level
+    /// reference date given as a trailing `--as-of <YYYY-MM-DD>`.
+    ///
+    /// The date belongs to this one query, not to the session: it overrides the
+    /// session `:asof` only as the applicability fallback for the issue being
+    /// asked about. A missing or repeated date is a usage error, not a silent
+    /// omission.
+    fn split_issue_asof(arg: &str) -> Result<(String, Option<String>), String> {
+        let arg = arg.trim();
+        if arg.is_empty() {
+            return Err("用法：<命题> [--as-of <YYYY-MM-DD>]".into());
+        }
+        let mut found: Option<(usize, usize)> = None;
+        for (position, _) in arg.match_indices("--as-of") {
+            let before_ok = position == 0
+                || arg[..position]
+                    .chars()
+                    .last()
+                    .is_some_and(char::is_whitespace);
+            let after_position = position + "--as-of".len();
+            let after_ok = after_position == arg.len()
+                || arg[after_position..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace);
+            if before_ok && after_ok {
+                if found.is_some() {
+                    return Err("用法错误：--as-of 只能使用一次".into());
+                }
+                found = Some((position, after_position));
+            }
+        }
+        let Some((option_start, option_end)) = found else {
+            return Ok((arg.to_owned(), None));
+        };
+        let goal = arg[..option_start].trim();
+        if goal.is_empty() {
+            return Err("用法：<命题> [--as-of <YYYY-MM-DD>]（--as-of 之前必须给出命题）".into());
+        }
+        let date = arg[option_end..].trim();
+        if date.is_empty() {
+            return Err("用法错误：--as-of 缺少日期".into());
+        }
+        validate_date("--as-of", date)?;
+        Ok((goal.to_owned(), Some(date.to_owned())))
+    }
+
+    /// Stamp the queried issue and its reference date onto a certificate.
+    ///
+    /// `issue_as_of` is the date stated for this query, if any. The recorded
+    /// fallback date is that value, otherwise the session `:asof`, otherwise
+    /// explicit null. The source marks the value as `explicit` when it came
+    /// from the issue itself and `default` when it was inherited from the
+    /// session; a missing session value is recorded as explicit null, never
+    /// filled in from a default.
+    fn stamp_issue(
+        &self,
+        certificate: &mut Certificate,
+        goal: &Expr,
+        issue_as_of: Option<&str>,
+    ) -> Result<(), String> {
+        // Record the evaluated root proposition: arithmetic goals normalize to
+        // the root's evaluated conclusion, so the stamped issue must match what
+        // the node layer actually proves. Fall back to the raw goal only when
+        // the certificate has no root to read it from.
+        let root_proposition = certificate
+            .root
+            .and_then(|id| certificate.node_proposition(id).ok().cloned());
+        let proposition = match root_proposition {
+            Some(proposition) => proposition,
+            None => CertExpr::try_from(goal)
+                .map_err(|error| format!("争点命题无法写入证书：{error}"))?,
+        };
+        let effective = issue_as_of
+            .map(ToOwned::to_owned)
+            .or_else(|| self.environment.as_of().map(ToOwned::to_owned));
+        let as_of_source = if issue_as_of.is_some() {
+            IssueAsOfSource::Explicit
+        } else {
+            IssueAsOfSource::Default
+        };
+        certificate.issues = vec![IssueRecord {
+            proposition,
+            as_of: effective.map(Explicit::some).unwrap_or_else(Explicit::none),
+            as_of_source,
+        }];
+        Ok(())
     }
 
     /// Load a theory file into the session and print the load report.
@@ -2387,8 +2493,9 @@ impl Session {
     }
 
     fn query(&mut self, cmd: &str, arg: &str, out: &mut impl Write) -> Result<Outcome, String> {
-        let goal = self.goal(arg)?;
-        let mut r = self.reasoner()?;
+        let (goal_text, issue_as_of) = Self::split_issue_asof(arg)?;
+        let goal = self.goal(&goal_text)?;
+        let mut r = self.reasoner_for(issue_as_of.as_deref())?;
         // Every axiom whose declared type is a proposition is usable as an
         // assumption. This is how a corpus of facts enters. See
         // `Reasoner::assume_ledger_axioms`. A goal that only a universal fact
@@ -2431,6 +2538,7 @@ impl Session {
         let certificate = match &derivation {
             Some(d) => {
                 let mut certificate = reason_certificate(&self.lib.env, d, &r.priority_order())?;
+                self.stamp_issue(&mut certificate, &goal, issue_as_of.as_deref())?;
                 self.mark_case_extensions(&mut certificate);
                 Some(certificate)
             }
@@ -2585,7 +2693,7 @@ impl Session {
         // annotation is rendered from the derivation's judgement.
         let annotations = derivation_annotations(&d);
         // The burden/standard declarations the narrative prints come from the
-        // environment, not from the certificate: certificate v13 does not record
+        // environment, not from the certificate: certificate v14 does not record
         // them. The map is built once by the reasoner from the same rule
         // declarations the gap tree reads, so `:explain` and `:gap` report the
         // same values.
@@ -2840,7 +2948,7 @@ impl Session {
             if has_undecidable {
                 writeln!(
                     out,
-                    "    提示：无法判定的实例需要为该争点显式指定引用时间（尚未实现）。"
+                    "    提示：无法判定的实例需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
                 )
                 .ok();
             }
@@ -2911,8 +3019,9 @@ impl Session {
             return Ok(Outcome::Proved);
         }
 
-        let goal = self.goal(arg)?;
-        let mut r = self.reasoner()?;
+        let (goal_text, issue_as_of) = Self::split_issue_asof(arg)?;
+        let goal = self.goal(&goal_text)?;
+        let mut r = self.reasoner_for(issue_as_of.as_deref())?;
         saturate_with_goal(&mut r, Some(&goal))?;
 
         let mut verdicts = BTreeSet::new();
@@ -2996,14 +3105,15 @@ impl Session {
             );
         }
         if arg.is_empty() {
-            return Err("用法：:cert <目标命题>".into());
+            return Err("用法：:cert <目标命题> [--as-of <YYYY-MM-DD>]".into());
         }
         // Same ambiguity gate as `:why`: a two-jurisdiction environment cannot
         // stamp a certificate until the session says which legal system it is
         // speaking about. Choosing one only records it; no rule is filtered.
         self.require_jurisdiction()?;
-        let goal = self.goal(arg)?;
-        let mut r = self.reasoner()?;
+        let (goal_text, issue_as_of) = Self::split_issue_asof(arg)?;
+        let goal = self.goal(&goal_text)?;
+        let mut r = self.reasoner_for(issue_as_of.as_deref())?;
         saturate_with_goal(&mut r, Some(&goal))?;
 
         let reachable = r.knows(&goal);
@@ -3024,6 +3134,7 @@ impl Session {
 
         let mut certificate = reason_certificate(&self.lib.env, &d, &r.priority_order())?
             .with_environment(self.identity()?);
+        self.stamp_issue(&mut certificate, &goal, issue_as_of.as_deref())?;
         self.mark_case_extensions(&mut certificate);
         let json = certificate
             .to_json_pretty()
@@ -3060,11 +3171,12 @@ impl Session {
             );
         }
         if arg.is_empty() {
-            return Err("用法：:labels <目标命题>".into());
+            return Err("用法：:labels <目标命题> [--as-of <YYYY-MM-DD>]".into());
         }
         self.require_jurisdiction()?;
-        let goal = self.goal(arg)?;
-        let mut r = self.reasoner()?;
+        let (goal_text, issue_as_of) = Self::split_issue_asof(arg)?;
+        let goal = self.goal(&goal_text)?;
+        let mut r = self.reasoner_for(issue_as_of.as_deref())?;
         saturate_with_goal(&mut r, Some(&goal))?;
         write_priority_cycle_warning(out, &r.priority_cycles());
 
@@ -3084,6 +3196,7 @@ impl Session {
             d.root = Some(id);
         }
         let mut certificate = reason_certificate(&self.lib.env, &d, &r.priority_order())?;
+        self.stamp_issue(&mut certificate, &goal, issue_as_of.as_deref())?;
         self.mark_case_extensions(&mut certificate);
 
         // The labels are printed only after both layers accept the certificate.
@@ -3136,13 +3249,14 @@ impl Session {
                 "尚未加载理论：:review 需要已加载的环境才能生成复核报告，请先 :load <文件>".into(),
             );
         }
-        let (goal_text, report_path) = split_review_argument(arg)?;
+        let (without_asof, issue_as_of) = Self::split_issue_asof(arg)?;
+        let (goal_text, report_path) = split_review_argument(&without_asof)?;
         // Same ambiguity gate as `:why` and `:cert`: a report about a
         // multi-jurisdiction environment must say which legal system it is
         // speaking about.
         self.require_jurisdiction()?;
         let goal = self.goal(goal_text)?;
-        let mut r = self.reasoner()?;
+        let mut r = self.reasoner_for(issue_as_of.as_deref())?;
         // The same query-level trigger as `:why` / `:cert`: when the first
         // saturation pass does not prove the goal, demand a universal-elimination
         // instance for it. Without this the report would describe a gap where
@@ -3165,6 +3279,7 @@ impl Session {
             derivation.root = Some(id);
         }
         let mut certificate = reason_certificate(&self.lib.env, &derivation, &r.priority_order())?;
+        self.stamp_issue(&mut certificate, &goal, issue_as_of.as_deref())?;
         self.mark_case_extensions(&mut certificate);
 
         // A report is never generated from a certificate that does not pass
@@ -6853,7 +6968,7 @@ fn render_gap_body(out: &mut impl Write, tree: &GapTree, reasoner: &Reasoner<'_>
         if matches!(candidate.applicability, Applicability::Undecidable { .. }) {
             writeln!(
                 out,
-                "{pad}  提示：需要为该争点显式指定引用时间（尚未实现）。"
+                "{pad}  提示：需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
             )
             .ok();
         }
@@ -7464,8 +7579,8 @@ fn print_help(out: &mut impl Write) {
     .ok();
     writeln!(
         out,
-        "形式推导：:why <命题>；中文「因为……所以……」说明：:explain <命题>；\
-         信任标签与依据：:labels <命题>。"
+        "形式推导：:why <命题> [--as-of <日期>]；中文「因为……所以……」说明：:explain <命题>；\
+         信任标签与依据：:labels <命题>。查询自带的 --as-of 只作用于本条争点，优先级高于会话 :asof。"
     )
     .ok();
     writeln!(
@@ -7634,7 +7749,7 @@ fn run_repl(session: &mut Session, out: &mut impl Write) -> i32 {
                 ":load <文件>  :load-case <文件.json>  :inspect  :given <命题>  :fact [list|show|add|assumed|disputed <命题>]  \
                  :asof [YYYY-MM-DD]  :jurisdiction [代码]  \
                  :interpret [list|enable|disable <解释名>]  \
-                 :why <命题>  :explain <命题>  :labels <命题>  :review <命题> [--out <文件>]  :gap <命题>  :branches <命题>  :issues  :applicability [命题]  :cert <命题>  :verify-cert <证书文件> [目标命题]  \
+                 :why <命题> [--as-of <日期>]  :explain <命题>  :labels <命题>  :review <命题> [--out <文件>]  :gap <命题>  :branches <命题>  :issues  :applicability [命题]  :cert <命题> [--as-of <日期>]  :verify-cert <证书文件> [目标命题]  \
                  :redact [on|off]  \
                  :packs [目录]  :lock [目录]  :audit [目录]（只核对带 quote 的来源）  \
                  :search <关键词> [--law <法名>] [--version <版本>] [--article <条号>] [--jurisdiction <代码>] [--limit <n>]  \

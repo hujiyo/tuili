@@ -68,6 +68,20 @@ fn certificate_value(output: &Output) -> serde_json::Value {
     serde_json::from_str(&certificate_json(output)).expect("the printed certificate is valid JSON")
 }
 
+/// After forging the root node, copy its conclusion onto the stamped issue so
+/// the issue/root consistency check does not mask the node-level defect.
+fn restamp_issue(value: &mut serde_json::Value) {
+    let root = value["root"].as_u64().unwrap() as usize;
+    if let Some(conclusion) = value["nodes"][root].get("conclusion").cloned() {
+        if let Some(issue) = value["issues"]
+            .as_array_mut()
+            .and_then(|array| array.first_mut())
+        {
+            issue["proposition"] = conclusion;
+        }
+    }
+}
+
 type TempDir = common::TempDir;
 
 /// `P 张三` is registered, `解释` would turn it into `Q 张三`.
@@ -339,7 +353,7 @@ fn two_enabled_interpretations_are_listed_by_id_in_the_certificate() {
     );
 
     let value = certificate_value(&first);
-    assert_eq!(value["format_version"], 13);
+    assert_eq!(value["format_version"], 14);
     let interpretations = value["interpretations"]
         .as_array()
         .expect("v13 records an interpretations array");
@@ -379,7 +393,7 @@ fn the_certificate_records_the_interpretation_and_its_application() {
     ]);
     assert_exit(&output, PROVED);
     let value = certificate_value(&output);
-    assert_eq!(value["format_version"], 13);
+    assert_eq!(value["format_version"], 14);
     let interpretations = value["interpretations"].as_array().unwrap();
     assert_eq!(interpretations.len(), 1);
     assert_eq!(interpretations[0]["id"], "解释");
@@ -423,7 +437,7 @@ fn a_v5_certificate_is_rejected_with_the_version_probe() {
         COMMAND_ERROR,
         &[
             "unsupported certificate format version 5",
-            "this build supports 13",
+            "this build supports 14",
         ],
     );
     let out = stdout(&output);
@@ -586,7 +600,8 @@ fn a_forged_interpretation_application_is_rejected() {
                 "arg": {"kind": "const", "name": "张三"}});
             value["interpretations"][0]["to"] = replaced.clone();
             let root = value["root"].as_u64().unwrap() as usize;
-            value["nodes"][root]["conclusion"] = replaced;
+            value["nodes"][root]["conclusion"] = replaced.clone();
+            value["issues"][0]["proposition"] = replaced;
         },
         "bad-to",
     );
@@ -600,6 +615,7 @@ fn a_forged_interpretation_application_is_rejected() {
             value["nodes"][root]["conclusion"] = serde_json::json!({"kind": "app",
                 "func": {"kind": "const", "name": "P"},
                 "arg": {"kind": "const", "name": "张三"}});
+            value["issues"][0]["proposition"] = value["nodes"][root]["conclusion"].clone();
         },
         "bad-conclusion",
     );
@@ -848,6 +864,7 @@ fn a_chained_certificate_is_rejected_by_verify_cert() {
                            "arg": {"kind": "const", "name": "张三"}}
         }));
     value["root"] = serde_json::Value::from(2);
+    restamp_issue(&mut value);
     let cert = temp.write("cert.json", &serde_json::to_string_pretty(&value).unwrap());
     check_stderr(
         verify(&case, &cert),
