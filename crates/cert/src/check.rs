@@ -5143,8 +5143,14 @@ fn validate_resolution(
                             edge.winner, edge.loser
                         ))
                     })?;
-                    let class =
-                        validate_edge_conditions(env, cert, conflict, winner_side, edge, templates)?;
+                    let class = validate_edge_conditions(
+                        env,
+                        cert,
+                        conflict,
+                        winner_side,
+                        edge,
+                        templates,
+                    )?;
                     edge_classes.push(class);
                 }
                 let recomputed = aggregate_condition_classes(&edge_classes);
@@ -5372,8 +5378,8 @@ enum ConditionClass {
 /// (overflow, arity or sort mismatch) propagates as an explicit failure; it
 /// is never collapsed into an undecided condition.
 fn classify_clause(env: &Env, instance: &Expr) -> Result<ConditionClass, String> {
-    let evaluated = evaluate_arithmetic(env, instance)
-        .map_err(|error| format!("条件实例无法求值：{error}"))?;
+    let evaluated =
+        evaluate_arithmetic(env, instance).map_err(|error| format!("条件实例无法求值：{error}"))?;
     Ok(match std_deduce_kernel::builtin::truth_value(&evaluated) {
         Some(true) => ConditionClass::Holds,
         Some(false) => ConditionClass::Failed,
@@ -5385,9 +5391,9 @@ fn classify_clause(env: &Env, instance: &Expr) -> Result<ConditionClass, String>
 /// false clause makes the edge failed; otherwise an undecided clause makes it
 /// undecided; only all true clauses hold.
 fn combine_clause_classes(classes: &[ConditionClass]) -> ConditionClass {
-    if classes.iter().any(|class| *class == ConditionClass::Failed) {
+    if classes.contains(&ConditionClass::Failed) {
         ConditionClass::Failed
-    } else if classes.iter().any(|class| *class == ConditionClass::Undecided) {
+    } else if classes.contains(&ConditionClass::Undecided) {
         ConditionClass::Undecided
     } else {
         ConditionClass::Holds
@@ -5397,9 +5403,9 @@ fn combine_clause_classes(classes: &[ConditionClass]) -> ConditionClass {
 /// Combine edge statuses at conflict level: an undecided edge outranks a
 /// failed one, mirroring the reasoner's unresolved-reason ordering.
 fn aggregate_condition_classes(classes: &[ConditionClass]) -> ConditionClass {
-    if classes.iter().any(|class| *class == ConditionClass::Undecided) {
+    if classes.contains(&ConditionClass::Undecided) {
         ConditionClass::Undecided
-    } else if classes.iter().any(|class| *class == ConditionClass::Failed) {
+    } else if classes.contains(&ConditionClass::Failed) {
         ConditionClass::Failed
     } else {
         ConditionClass::Holds
@@ -5454,8 +5460,8 @@ fn validate_edge_conditions(
         Side::Left => (&conflict.left, &conflict.right),
         Side::Right => (&conflict.right, &conflict.left),
     };
-    let winner_witnesses =
-        side_witness_sets(env, cert, winner_prop, &edge.winner).map_err(|error| fail(None, error))?;
+    let winner_witnesses = side_witness_sets(env, cert, winner_prop, &edge.winner)
+        .map_err(|error| fail(None, error))?;
     let loser_witnesses =
         side_witness_sets(env, cert, loser_prop, &edge.loser).map_err(|error| fail(None, error))?;
     if winner_witnesses.is_empty() {
@@ -5534,15 +5540,24 @@ fn validate_edge_conditions(
             ));
         }
         let expected_instance = close_condition(template, winner_bindings, loser_bindings)
-            .map_err(|error| fail(Some(locked_winner.node), format!("第 {position} 条条件：{error}")))?;
+            .map_err(|error| {
+                fail(
+                    Some(locked_winner.node),
+                    format!("第 {position} 条条件：{error}"),
+                )
+            })?;
         if expression_key(&Expr::from(&record.instance)) != expression_key(&expected_instance) {
             return Err(fail(
                 Some(locked_winner.node),
                 format!("第 {position} 条条件按两侧绑定得到的形态与证书记录不一致"),
             ));
         }
-        let evaluated = evaluate_arithmetic(env, &expected_instance)
-            .map_err(|error| fail(Some(locked_winner.node), format!("第 {position} 条条件无法重算：{error}")))?;
+        let evaluated = evaluate_arithmetic(env, &expected_instance).map_err(|error| {
+            fail(
+                Some(locked_winner.node),
+                format!("第 {position} 条条件无法重算：{error}"),
+            )
+        })?;
         let expected = std_deduce_kernel::builtin::truth_value(&evaluated);
         let recorded = record.holds.as_ref().copied();
         if recorded != expected {
@@ -5627,7 +5642,7 @@ fn pair_covered(
     let unconditional = declarations.iter().enumerate().any(|(index, _)| {
         template_lists
             .and_then(|lists| lists.get(index))
-            .map_or(true, |templates| templates.is_empty())
+            .is_none_or(|templates| templates.is_empty())
     });
     if unconditional {
         return Ok(true);
@@ -5725,8 +5740,11 @@ fn same_edge_multiset(
     let mut actual_keys: Vec<String> = actual
         .iter()
         .map(|edge| {
-            let templates: Vec<Expr> =
-                edge.conditions.iter().map(|record| Expr::from(&record.template)).collect();
+            let templates: Vec<Expr> = edge
+                .conditions
+                .iter()
+                .map(|record| Expr::from(&record.template))
+                .collect();
             edge_declaration_key(edge, &templates)
         })
         .collect::<Result<_, _>>()?;
@@ -5745,10 +5763,16 @@ fn same_declaration(a: &PriorityEdge, b: &PriorityEdge) -> bool {
 /// The environment condition templates for the expected declaration matching
 /// `edge`, aligned through the declaration position.
 fn expected_templates(graph: &PriorityGraph, edge: &PriorityEdge) -> Vec<Expr> {
-    let Some(declarations) = graph.declared.get(&(edge.winner.clone(), edge.loser.clone())) else {
+    let Some(declarations) = graph
+        .declared
+        .get(&(edge.winner.clone(), edge.loser.clone()))
+    else {
         return Vec::new();
     };
-    let Some(template_lists) = graph.templates.get(&(edge.winner.clone(), edge.loser.clone())) else {
+    let Some(template_lists) = graph
+        .templates
+        .get(&(edge.winner.clone(), edge.loser.clone()))
+    else {
         return Vec::new();
     };
     declarations
