@@ -1254,27 +1254,29 @@ pub fn check_unique_binders(binders: &[Name]) -> Result<()> {
 }
 
 impl RuleDecl {
-    /// The kernel telescope: the parameters followed by the **plain**
-    /// premises.
+    /// The kernel telescope: the parameters followed by every premise in
+    /// written order.
     ///
-    /// Disjunctive and existential premises carry a native sum / pair type in
-    /// [`PremiseDecl::kernel_type`], but are not yet kernel arguments of the
-    /// rule constant: their introduction terms are wired in together with the
-    /// certificate layer. Their well-formedness is still checked here; only
-    /// the proof term is not part of the rule constant's type. `unless`,
-    /// guards and applicability are outside the kernel for the same reason.
+    /// A plain premise carries its proposition; a disjunctive premise carries
+    /// the nested sum and an existential premise the dependent pair produced
+    /// by [`PremiseDecl::kernel_type`]. The rule constant is applied to one
+    /// proof argument per premise, in this same order; the certificate layer
+    /// wraps the cited premise proof in the matching `inl` / `inr` / `pair`
+    /// constructor. `unless`, guards and applicability stay outside the kernel
+    /// telescope for the same reason as before.
     pub fn telescope(&self) -> Vec<(Name, Expr)> {
         let mut out = self.params.clone();
         for (i, premise) in self.premises.iter().enumerate() {
-            if !matches!(premise.kind, PremiseKind::Plain(_)) {
-                continue;
-            }
             out.push((premise.binder_or(i), premise.kernel_type()));
         }
         out
     }
 
     /// How many plain premises precede premise `index`.
+    ///
+    /// This counts only plain premises: surface premise types and reasoner
+    /// patterns are elaborated under the plain-only prefix, while a compound
+    /// premise's branches and witness body are opened separately.
     pub fn plain_premises_before(&self, index: usize) -> usize {
         self.premises[..index]
             .iter()
@@ -1283,6 +1285,9 @@ impl RuleDecl {
     }
 
     /// How many plain premises the rule has in total.
+    ///
+    /// Used for the surface pattern depth of the conclusion, guards and
+    /// `unless` conditions, which are elaborated under the plain-only prefix.
     pub fn plain_premise_count(&self) -> usize {
         self.premises
             .iter()
@@ -1293,6 +1298,20 @@ impl RuleDecl {
     /// Names of the telescope binders, outermost first.
     pub fn binder_names(&self) -> Vec<Name> {
         self.telescope().into_iter().map(|(n, _)| n).collect()
+    }
+
+    /// Names visible to the surface pattern language: the parameters followed
+    /// by the plain premise binders only. A compound premise is opened as its
+    /// branches or its witness body, so its kernel telescope binder is not a
+    /// surface referable name.
+    fn pattern_binder_names(&self) -> Vec<Name> {
+        let mut out: Vec<Name> = self.params.iter().map(|(n, _)| n.clone()).collect();
+        for (i, premise) in self.premises.iter().enumerate() {
+            if matches!(premise.kind, PremiseKind::Plain(_)) {
+                out.push(premise.binder_or(i));
+            }
+        }
+        out
     }
 
     /// Check a rule's internal consistency: every premise, every `unless`
@@ -1518,7 +1537,7 @@ impl RuleDecl {
     /// matches grounded facts against these patterns, and the kernel never
     /// sees them, so no soundness claim rests on this translation.
     fn open(&self, e: &Expr, in_scope: usize) -> Expr {
-        let names = self.binder_names();
+        let names = self.pattern_binder_names();
         open_vars(e, &names, 0, in_scope)
     }
 
@@ -1555,7 +1574,7 @@ impl RuleDecl {
                 // the prefix binder `k` away. The prefix contains params and
                 // plain premises before this one; later plain premise binders
                 // are not in scope here.
-                let mut names: Vec<Name> = self.binder_names().into_iter().take(in_scope).collect();
+                let mut names: Vec<Name> = self.pattern_binder_names().into_iter().take(in_scope).collect();
                 names.push(binder.clone());
                 OpenPremise::Exists {
                     binder: binder.clone(),
@@ -1583,7 +1602,7 @@ impl RuleDecl {
         match &self.premises[i].kind {
             PremiseKind::Exists { binder, body, .. } => {
                 let prefix = self.params.len() + self.plain_premises_before(i);
-                let mut names: Vec<Name> = self.binder_names().into_iter().take(prefix).collect();
+                let mut names: Vec<Name> = self.pattern_binder_names().into_iter().take(prefix).collect();
                 names.push(binder.clone());
                 open_vars(body, &names, 0, prefix + 1)
             }

@@ -833,6 +833,55 @@ fn kernel_expr_round_trips_through_cert_expr() {
 }
 
 #[test]
+fn sum_and_pair_forms_round_trip_through_cert_expr() {
+    let p = Expr::constant("P");
+    let q = Expr::constant("Q");
+    let person = Expr::constant("人");
+    let a = Expr::constant("a");
+    let b = Expr::constant("b");
+    let pair = Expr::Pair(Box::new(a.clone()), Box::new(b.clone()));
+    let forms = vec![
+        Expr::Sum {
+            left: Box::new(p.clone()),
+            right: Box::new(q.clone()),
+        },
+        Expr::Sigma {
+            name: Some(name("x")),
+            domain: Box::new(person.clone()),
+            body: Box::new(Expr::App {
+                func: Box::new(Expr::constant("R")),
+                arg: Box::new(Expr::var(0)),
+            }),
+        },
+        Expr::Inl(Box::new(a.clone())),
+        Expr::Inr(Box::new(b.clone())),
+        Expr::Case {
+            sum: Box::new(Expr::Inl(Box::new(a.clone()))),
+            left: Box::new(Expr::Lam {
+                name: Some(name("x")),
+                domain: Box::new(person.clone()),
+                body: Box::new(Expr::constant("f")),
+            }),
+            right: Box::new(Expr::Lam {
+                name: Some(name("y")),
+                domain: Box::new(q.clone()),
+                body: Box::new(Expr::constant("g")),
+            }),
+        },
+        Expr::Pair(Box::new(a.clone()), Box::new(b.clone())),
+        Expr::Fst(Box::new(pair.clone())),
+        Expr::Snd(Box::new(pair.clone())),
+    ];
+    for expr in forms {
+        let dto = CertExpr::try_from(&expr).unwrap();
+        let json = serde_json::to_string(&dto).unwrap();
+        let decoded: CertExpr = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, dto);
+        assert_eq!(Expr::from(&decoded), expr);
+    }
+}
+
+#[test]
 fn anonymous_binders_are_explicit_null_fields() {
     let dto = CertExpr::Pi {
         binder: None,

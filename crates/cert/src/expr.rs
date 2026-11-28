@@ -105,28 +105,55 @@ pub enum CertExpr {
         value: Box<CertExpr>,
         body: Box<CertExpr>,
     },
+    /// `Sum A B` — disjoint union type.
+    Sum {
+        left: Box<CertExpr>,
+        right: Box<CertExpr>,
+    },
+    /// `Sigma (w : A) B(w)` — dependent pair type.
+    Sigma {
+        binder: Option<String>,
+        domain: Box<CertExpr>,
+        body: Box<CertExpr>,
+    },
+    /// `inl a` — left injection into a sum.
+    Inl(Box<CertExpr>),
+    /// `inr b` — right injection into a sum.
+    Inr(Box<CertExpr>),
+    /// `case s of inl x => l x | inr y => r y`; the two branch lambdas are
+    /// `left` and `right`.
+    Case {
+        sum: Box<CertExpr>,
+        left: Box<CertExpr>,
+        right: Box<CertExpr>,
+    },
+    /// `(a, b)` — dependent pair of a `Sigma`.
+    Pair {
+        first: Box<CertExpr>,
+        second: Box<CertExpr>,
+    },
+    /// `fst p` — the first projection of a pair.
+    Fst(Box<CertExpr>),
+    /// `snd p` — the second projection of a pair.
+    Snd(Box<CertExpr>),
 }
 
-/// A kernel expression cannot be represented in the certificate.
+/// A kernel expression cannot be written into the certificate IR: only a
+/// de Bruijn index that overflows the certificate's 32-bit index field can
+/// fail the conversion; every expression form has an IR variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExprEncodeError {
     /// The de Bruijn index that does not fit in the certificate's `u32` field.
     pub index: usize,
-    /// The expression form itself has no certificate IR yet (sum / pair).
-    pub unsupported: bool,
 }
 
 impl fmt::Display for ExprEncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.unsupported {
-            write!(f, "该内核表达式形式（和 / 二元组）暂不能写入证书")
-        } else {
-            write!(
-                f,
-                "de Bruijn index {} does not fit in the certificate's 32-bit index field",
-                self.index
-            )
-        }
+        write!(
+            f,
+            "de Bruijn index {} does not fit in the certificate's 32-bit index field",
+            self.index
+        )
     }
 }
 
@@ -141,7 +168,6 @@ impl TryFrom<&Expr> for CertExpr {
             Expr::Var(index) => CertExpr::Var {
                 index: u32::try_from(*index).map_err(|_| ExprEncodeError {
                     index: *index,
-                    unsupported: false,
                 })?,
             },
             Expr::Const(name) => CertExpr::Const {
@@ -174,17 +200,32 @@ impl TryFrom<&Expr> for CertExpr {
                 value: Box::new(CertExpr::try_from(value.as_ref())?),
                 body: Box::new(CertExpr::try_from(body.as_ref())?),
             },
-            Expr::Sum { .. }
-            | Expr::Sigma { .. }
-            | Expr::Inl(_)
-            | Expr::Inr(_)
-            | Expr::Case { .. }
-            | Expr::Pair(..)
-            | Expr::Fst(_)
-            | Expr::Snd(_) => Err(ExprEncodeError {
-                index: 0,
-                unsupported: true,
-            })?,
+            Expr::Sum { left, right } => CertExpr::Sum {
+                left: Box::new(CertExpr::try_from(left.as_ref())?),
+                right: Box::new(CertExpr::try_from(right.as_ref())?),
+            },
+            Expr::Sigma {
+                name,
+                domain,
+                body,
+            } => CertExpr::Sigma {
+                binder: name.as_deref().map(str::to_owned),
+                domain: Box::new(CertExpr::try_from(domain.as_ref())?),
+                body: Box::new(CertExpr::try_from(body.as_ref())?),
+            },
+            Expr::Inl(value) => CertExpr::Inl(Box::new(CertExpr::try_from(value.as_ref())?)),
+            Expr::Inr(value) => CertExpr::Inr(Box::new(CertExpr::try_from(value.as_ref())?)),
+            Expr::Case { sum, left, right } => CertExpr::Case {
+                sum: Box::new(CertExpr::try_from(sum.as_ref())?),
+                left: Box::new(CertExpr::try_from(left.as_ref())?),
+                right: Box::new(CertExpr::try_from(right.as_ref())?),
+            },
+            Expr::Pair(first, second) => CertExpr::Pair {
+                first: Box::new(CertExpr::try_from(first.as_ref())?),
+                second: Box::new(CertExpr::try_from(second.as_ref())?),
+            },
+            Expr::Fst(pair) => CertExpr::Fst(Box::new(CertExpr::try_from(pair.as_ref())?)),
+            Expr::Snd(pair) => CertExpr::Snd(Box::new(CertExpr::try_from(pair.as_ref())?)),
         })
     }
 }
@@ -236,6 +277,32 @@ impl From<&CertExpr> for Expr {
                 value: Box::new(Expr::from(value.as_ref())),
                 body: Box::new(Expr::from(body.as_ref())),
             },
+            CertExpr::Sum { left, right } => Expr::Sum {
+                left: Box::new(Expr::from(left.as_ref())),
+                right: Box::new(Expr::from(right.as_ref())),
+            },
+            CertExpr::Sigma {
+                binder,
+                domain,
+                body,
+            } => Expr::Sigma {
+                name: binder.as_deref().map(std_deduce_kernel::name),
+                domain: Box::new(Expr::from(domain.as_ref())),
+                body: Box::new(Expr::from(body.as_ref())),
+            },
+            CertExpr::Inl(value) => Expr::Inl(Box::new(Expr::from(value.as_ref()))),
+            CertExpr::Inr(value) => Expr::Inr(Box::new(Expr::from(value.as_ref()))),
+            CertExpr::Case { sum, left, right } => Expr::Case {
+                sum: Box::new(Expr::from(sum.as_ref())),
+                left: Box::new(Expr::from(left.as_ref())),
+                right: Box::new(Expr::from(right.as_ref())),
+            },
+            CertExpr::Pair { first, second } => Expr::Pair(
+                Box::new(Expr::from(first.as_ref())),
+                Box::new(Expr::from(second.as_ref())),
+            ),
+            CertExpr::Fst(pair) => Expr::Fst(Box::new(Expr::from(pair.as_ref()))),
+            CertExpr::Snd(pair) => Expr::Snd(Box::new(Expr::from(pair.as_ref()))),
         }
     }
 }

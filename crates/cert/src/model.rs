@@ -1293,6 +1293,29 @@ fn check_expression(expression: &CertExpr, place: &str) -> Result<(), String> {
                 pending.push(value);
                 pending.push(body);
             }
+            CertExpr::Sum { left, right } => {
+                pending.push(left);
+                pending.push(right);
+            }
+            CertExpr::Sigma { domain, body, .. } => {
+                pending.push(domain);
+                pending.push(body);
+            }
+            CertExpr::Inl(value) | CertExpr::Inr(value) => pending.push(value),
+            CertExpr::Case {
+                sum,
+                left,
+                right,
+            } => {
+                pending.push(sum);
+                pending.push(left);
+                pending.push(right);
+            }
+            CertExpr::Pair { first, second } => {
+                pending.push(first);
+                pending.push(second);
+            }
+            CertExpr::Fst(pair) | CertExpr::Snd(pair) => pending.push(pair),
         }
     }
     Ok(())

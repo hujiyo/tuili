@@ -7,7 +7,8 @@
 use std_deduce_cert::{
     check as cert_check, kernel_proof, Alternative, ApplicabilityBasis, ApplicabilityReason,
     ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate,
-    EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, RuleApplicability, Source,
+    EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Node, PremiseChoice,
+    RuleApplicability, Source,
 };
 use std_deduce_kernel::check::check as kernel_check;
 use std_deduce_kernel::norm::spine;
@@ -398,4 +399,150 @@ fn a_gap_cannot_be_a_rule_premise() {
     let error = kernel_proof(&env, &cert).expect_err("a gap proves nothing");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(error.message.contains("缺口"), "{error}");
+}
+
+const OR_THEORY: &str = r#"
+sort 人
+obj 甲 : 人
+obj 乙 : 人
+pred 配偶 : 人 → 人 → Prop
+pred 有情 : 人 → 人 → Prop
+
+rule 配偶规则 :
+  params p : 人, q : 人
+  premise 配偶 p q or 配偶 q p
+  conclude 有情 p q
+  source text "测试" locator "二"
+"#;
+
+const EXISTS_THEORY: &str = r#"
+sort 人
+obj 甲 : 人
+obj 乙 : 人
+obj 丙 : 人
+pred 配偶 : 人 → 人 → Prop
+pred 有配偶 : 人 → Prop
+
+rule 有配偶规则 :
+  params p : 人
+  premise exists x : 人, 配偶 p x
+  conclude 有配偶 p
+  source text "测试" locator "二"
+"#;
+
+fn or_rule_node(env: &Env, choice: PremiseChoice) -> Node {
+    Node::RuleApplication {
+        choices: vec![choice],
+        guards: Vec::new(),
+        computed: None,
+        rule: "配偶规则".to_owned(),
+        conclusion: binary("有情", "甲", "乙"),
+        premises: vec![0],
+        bindings: bindings(vec![("p", constant("甲")), ("q", constant("乙"))]),
+        sources: declared_sources(env, "配偶规则"),
+        applicability: unscoped_applicability(),
+    }
+}
+
+fn exists_rule_node(env: &Env, witness: &str) -> Node {
+    Node::RuleApplication {
+        choices: vec![PremiseChoice::Witness {
+            premise: 0,
+            witness: constant(witness),
+        }],
+        guards: Vec::new(),
+        computed: None,
+        rule: "有配偶规则".to_owned(),
+        conclusion: atom("有配偶", "甲"),
+        premises: vec![0],
+        bindings: bindings(vec![("p", constant("甲"))]),
+        sources: declared_sources(env, "有配偶规则"),
+        applicability: unscoped_applicability(),
+    }
+}
+
+#[test]
+fn a_disjunctive_premise_injection_enters_the_kernel_proof_term() {
+    let env = env(OR_THEORY);
+    // The assumption proves branch 1 (`配偶 q p` = 配偶 乙 甲) under p := 甲,
+    // q := 乙, so the kernel term wraps it as `inr (inl h)`.
+    let cert = certificate(
+        vec![premise(binary("配偶", "乙", "甲"))],
+        vec![
+            assumption_node(0),
+            or_rule_node(&env, PremiseChoice::Branch { premise: 0, branch: 1 }),
+        ],
+        Some(1),
+    );
+
+    let report = kernel_proof(&env, &cert).expect("the selected branch injection checks");
+    assert!(report.root_proved);
+    let step = &report.steps[0];
+    let (head, arguments) = spine(&step.term);
+    assert_eq!(head, &Expr::constant("配偶规则"));
+    assert_eq!(arguments.len(), 3, "two parameters plus the premise proof");
+    kernel_check(
+        &env,
+        &assumption_ctx(&cert),
+        report.root_term.as_ref().expect("root proved"),
+        &Expr::from(&binary("有情", "甲", "乙")),
+    )
+    .expect("the injected proof checks at the conclusion");
+}
+
+#[test]
+fn a_forged_branch_injection_is_rejected_by_the_kernel() {
+    let env = env(OR_THEORY);
+    // The assumption proves branch 1, but the choice claims branch 0: the
+    // kernel wraps it as `inl h`, which must not check against branch 0's
+    // proposition `配偶 甲 乙`.
+    let cert = certificate(
+        vec![premise(binary("配偶", "乙", "甲"))],
+        vec![
+            assumption_node(0),
+            or_rule_node(&env, PremiseChoice::Branch { premise: 0, branch: 0 }),
+        ],
+        Some(1),
+    );
+
+    let error = kernel_proof(&env, &cert).expect_err("a forged branch does not type-check");
+    assert_eq!(error.node, Some(1), "{error}");
+}
+
+#[test]
+fn an_existential_premise_pair_enters_the_kernel_proof_term() {
+    let env = env(EXISTS_THEORY);
+    // The assumption proves the body for witness 乙; the kernel term is the
+    // pair `(乙, h)`.
+    let cert = certificate(
+        vec![premise(binary("配偶", "甲", "乙"))],
+        vec![assumption_node(0), exists_rule_node(&env, "乙")],
+        Some(1),
+    );
+
+    let report = kernel_proof(&env, &cert).expect("the witness pair checks");
+    assert!(report.root_proved);
+    kernel_check(
+        &env,
+        &assumption_ctx(&cert),
+        report.root_term.as_ref().expect("root proved"),
+        &Expr::from(&atom("有配偶", "甲")),
+    )
+    .expect("the witness pair checks at the conclusion");
+}
+
+#[test]
+fn a_forged_witness_pair_is_rejected_by_the_kernel() {
+    let env = env(EXISTS_THEORY);
+    // The assumption proves the body for 乙, but the pair records 丙: the
+    // second component must check against the body instantiated with 丙, which
+    // it does not.
+    let cert = certificate(
+        vec![premise(binary("配偶", "甲", "乙"))],
+        vec![assumption_node(0), exists_rule_node(&env, "丙")],
+        Some(1),
+    );
+
+    let error = kernel_proof(&env, &cert).expect_err("a forged witness does not type-check");
+    assert_eq!(error.node, Some(1), "{error}");
 }
