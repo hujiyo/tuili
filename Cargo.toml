@@ -16,3 +16,14 @@ license = "MIT"
 
 [profile.release]
 lto = true
+
+# 开发与测试构建不保留完整调试信息，也不生成增量缓存：
+# 完整 debug=2 会让每个测试二进制带约 100MB 的 .pdb，增量目录另占十几 GB。
+# line-tables-only 仍保留行号（栈回溯可用），只放弃变量级调试信息。
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false
