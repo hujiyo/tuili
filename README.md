@@ -3348,7 +3348,7 @@ CI（`.github/workflows/ci.yml`，`ubuntu-latest`）跑这三条门禁，另外�
 
 ## 测试
 
-`cargo test --workspace` 共 1716 个：kernel 76、lang 249、reason 144、cert 357、cli 726、lawpack 164（含 1 个 doc test）。
+`cargo test --workspace` 共 1720 个：kernel 76、lang 249、reason 144、cert 357、cli 730、lawpack 164（含 1 个 doc test）。
 
 - `crates/kernel/tests/kernel.rs`（38）：内核黄金用例（Type-in-Type 被拒、η、delta、规则良构、作用域），
   两条宇宙规则：`forall_over_individuals_stays_in_prop`（个体上的量词仍是命题）、
@@ -3943,7 +3943,7 @@ CI（`.github/workflows/ci.yml`，`ubuntu-latest`）跑这三条门禁，另外�
   同谓词命题降级；规则已推出开放概念时启用等价解释仍 `未决`、义务仍在（`:why`/`:cert`/分支
   三处一致）；严格事实 + 已启用解释解除义务时标签 `依赖假设（解释应用 1 处；法院查明 1 条）`，
   `:review`/`:branches`/`:why` 三种“已在基线启用”的文案都点名该解释而不再说“没有相关声明”。
-- `crates/cli/tests/priority.rs`（23）：跨包冲突与优先级端到端——两个包各出一条冲突规则，
+- `crates/cli/tests/priority.rs`（27）：跨包冲突与优先级端到端——两个包各出一条冲突规则，
   第三个包用带出处的顶层 `priority` 裁决：未声明时 `:why` 退出 `1` 并打印“没有声明任何优先关系”，
   证书 `conflicts[0].resolution` 为 `unresolved/no_priority`、`open_obligations` 含
   `unresolved_conflict`，`:verify-cert` 退出 `1` 且侧条件行写“没有记录优先关系”；
