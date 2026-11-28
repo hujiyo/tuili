@@ -101,6 +101,45 @@ priority pkg.cycle.r2 over pkg.cycle.r3 source text "内部裁决" locator "二"
 priority pkg.cycle.r3 over pkg.cycle.r1 source text "内部裁决" locator "三"
 "#;
 
+/// The same three-node cycle, but every edge carries an instance condition.
+/// The cycle filter runs on the name-level graph, so adding or removing the
+/// conditions must not change the SCC: these edges still cannot decide
+/// anything, and the unresolved reason stays `priority_unusable` rather than
+/// a condition failure or undecided state.
+const CYCLE_COND: &str = r#"
+import pkg.vocab
+namespace pkg.cycle
+
+obj pkg.cycle.法A : pkg.vocab.规范
+obj pkg.cycle.法B : pkg.vocab.规范
+obj pkg.cycle.法C : pkg.vocab.规范
+
+rule pkg.cycle.r1 :
+  params c : pkg.vocab.案件
+  premise pkg.vocab.是本案 c
+  conclude pkg.vocab.应适用 pkg.cycle.法A c
+  source text "甲法" locator "第一条"
+
+rule pkg.cycle.r2 :
+  params c : pkg.vocab.案件
+  premise pkg.vocab.是本案 c
+  conclude pkg.vocab.应适用 pkg.cycle.法B c
+  source text "乙法" locator "第二条"
+
+rule pkg.cycle.r3 :
+  params c : pkg.vocab.案件
+  premise pkg.vocab.是本案 c
+  conclude pkg.vocab.应适用 pkg.cycle.法C c
+  source text "丙法" locator "第三条"
+
+priority pkg.cycle.r1 over pkg.cycle.r2 when (le w.c l.c)
+  source text "内部裁决" locator "一"
+priority pkg.cycle.r2 over pkg.cycle.r3 when (le w.c l.c)
+  source text "内部裁决" locator "二"
+priority pkg.cycle.r3 over pkg.cycle.r1 when (le w.c l.c)
+  source text "内部裁决" locator "三"
+"#;
+
 const CROSS_PACKAGE_CLAUSE: &str = r#"
 import pkg.general
 namespace pkg.bad
@@ -202,6 +241,58 @@ priority pkg.general.适用一般法 over pkg.special.适用特别法 when (le w
   source text "双向" locator "第二条" version "2023"
 "#;
 
+/// Date-parameter variant: the edge compares two calendar dates.
+const VOCAB_DATE: &str = r#"
+namespace pkg.vocab
+
+sort pkg.vocab.规范
+sort pkg.vocab.案件
+
+pred pkg.vocab.是本案 : pkg.vocab.案件 → Prop
+pred pkg.vocab.应适用 : pkg.vocab.规范 → pkg.vocab.案件 → Prop
+pred pkg.vocab.一般日期 : pkg.vocab.案件 → Date → Prop
+pred pkg.vocab.特别日期 : pkg.vocab.案件 → Date → Prop
+
+unique pkg.vocab.应适用 1
+
+obj pkg.vocab.一般法 : pkg.vocab.规范
+obj pkg.vocab.特别法 : pkg.vocab.规范
+obj pkg.vocab.甲案 : pkg.vocab.案件
+"#;
+
+const GENERAL_DATE: &str = r#"
+import pkg.vocab
+namespace pkg.general
+
+rule pkg.general.适用一般法 :
+  params c : pkg.vocab.案件, d : Date
+  premise pkg.vocab.是本案 c
+  premise pkg.vocab.一般日期 c d
+  conclude pkg.vocab.应适用 pkg.vocab.一般法 c
+  source text "一般法" locator "第一条"
+"#;
+
+const SPECIAL_DATE: &str = r#"
+import pkg.vocab
+namespace pkg.special
+
+rule pkg.special.适用特别法 :
+  params c : pkg.vocab.案件, d : Date
+  premise pkg.vocab.是本案 c
+  premise pkg.vocab.特别日期 c d
+  conclude pkg.vocab.应适用 pkg.vocab.特别法 c
+  source text "特别法" locator "第二条"
+"#;
+
+const ORDER_DATE: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.order
+
+priority pkg.special.适用特别法 over pkg.general.适用一般法 when (le w.d l.d)
+  source text "立法法" locator "第九十二条" version "2023"
+"#;
+
 fn condition_case(temp: &TempDir, general: i64, special: i64) -> PathBuf {
     condition_case_with(
         temp,
@@ -237,6 +328,22 @@ fn install_condition_packs(temp: &TempDir) {
     temp.package("pkg.vocab", "pkg.vocab", VOCAB_COND);
     temp.package("pkg.general", "pkg.general", GENERAL_COND);
     temp.package("pkg.special", "pkg.special", SPECIAL_COND);
+}
+
+fn install_date_packs(temp: &TempDir) {
+    temp.package("pkg.vocab", "pkg.vocab", VOCAB_DATE);
+    temp.package("pkg.general", "pkg.general", GENERAL_DATE);
+    temp.package("pkg.special", "pkg.special", SPECIAL_DATE);
+}
+
+fn date_case(temp: &TempDir, general: &str, special: &str) -> PathBuf {
+    let text = format!(
+        "import pkg.vocab\nimport pkg.general\nimport pkg.special\nimport pkg.order\n\
+         axiom 事实 : pkg.vocab.是本案 pkg.vocab.甲案\n  source text \"案件材料\" locator \"一\"\n\
+         axiom 一般日期 : pkg.vocab.一般日期 pkg.vocab.甲案 d\"{general}\"\n  source text \"卷宗\" locator \"一般\"\n\
+         axiom 特别日期 : pkg.vocab.特别日期 pkg.vocab.甲案 d\"{special}\"\n  source text \"卷宗\" locator \"特别\"\n"
+    );
+    temp.write("case-date.std", &text)
 }
 
 fn manifest(name: &str, namespace: &str, files: &[(&str, &str)]) -> String {
@@ -567,6 +674,29 @@ fn a_priority_cycle_disables_its_edges() {
             .is_empty(),
         "{certificate}"
     );
+}
+
+#[test]
+fn conditions_on_a_cycle_do_not_change_the_scc_disable() {
+    let temp = TempDir::new("cycle-cond");
+    temp.install_standard_packs();
+    temp.package("pkg.cycle", "pkg.cycle", CYCLE_COND);
+    temp.lock();
+    let case = temp.case("case.std", &["pkg.vocab", "pkg.cycle"]);
+
+    let why = load_and(&temp, &case, &format!(":why {GOAL_CYCLE_A}"));
+    assert_exit(&why, UNRESOLVED);
+    let out = stdout(&why);
+    // The SCC is computed on the name-level graph, so the cycle warning is
+    // emitted whether or not the edges carry conditions.
+    assert!(out.contains("优先级声明存在环"), "{out}");
+    assert!(out.contains("环内的优先关系不生效"), "{out}");
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_CYCLE_A}"));
+    assert_exit(&exported, UNRESOLVED);
+    let certificate = certificate_value(&exported);
+    let resolution = &certificate["conflicts"][0]["resolution"];
+    assert_eq!(resolution["kind"], "unresolved", "{certificate}");
 }
 
 #[test]
@@ -1035,5 +1165,25 @@ fn an_undecided_condition_recorded_as_failed_fails_the_check() {
         "{}",
         stdout(&verified)
     );
+}
+
+#[test]
+fn a_date_comparison_condition_decides_and_rechecks() {
+    let temp = TempDir::new("condition-date");
+    install_date_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_DATE);
+    temp.lock();
+    // Special 2024-01-01 ≤ general 2024-03-01, so the date edge holds.
+    let case = date_case(&temp, "2024-03-01", "2024-01-01");
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let certificate = certificate_value(&exported);
+    let record = &certificate["conflicts"][0]["resolution"]["basis"]["edges"][0]["conditions"][0];
+    assert_eq!(record["holds"], serde_json::json!(true), "{certificate}");
+
+    let file = write_certificate(&temp, "condition-date.json", &certificate_json(&exported));
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, PROVED);
 }
 
