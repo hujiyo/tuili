@@ -1784,7 +1784,7 @@ fn condition_term_to_expr(env: &Env, term: &Term) -> Result<Expr, String> {
     match term {
         Term::Ident(s) => Ok(Expr::constant(s.as_str())),
         Term::Num(v) => Ok(Expr::Num(*v)),
-        Term::Date(d) => Ok(Expr::Date(d.clone())),
+        Term::Date(d) => Ok(Expr::Date(*d)),
         Term::App(f, a) => Ok(Expr::app(
             condition_term_to_expr(env, f)?,
             condition_term_to_expr(env, a)?,

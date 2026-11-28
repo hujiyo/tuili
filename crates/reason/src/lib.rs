@@ -4054,7 +4054,12 @@ impl<'a> Reasoner<'a> {
             };
             let sides: [(&Expr, &Provenance, &[Name], &[Name]); 2] = [
                 (&conflict.left, &conflict.left_by, &left_rules, &right_rules),
-                (&conflict.right, &conflict.right_by, &right_rules, &left_rules),
+                (
+                    &conflict.right,
+                    &conflict.right_by,
+                    &right_rules,
+                    &left_rules,
+                ),
             ];
             for (prop, provenance, own_rules, other_rules) in sides {
                 if !matches!(provenance, Provenance::Rules(_)) {
@@ -4076,9 +4081,7 @@ impl<'a> Reasoner<'a> {
                     continue;
                 };
                 let Some(candidate) = candidates.iter().find(|candidate| match candidate {
-                    WitnessCandidate::Rule { rule, .. } => {
-                        own_rules.iter().any(|r| r == rule)
-                    }
+                    WitnessCandidate::Rule { rule, .. } => own_rules.iter().any(|r| r == rule),
                     WitnessCandidate::Axiom { .. } => false,
                 }) else {
                     continue;
@@ -4090,7 +4093,7 @@ impl<'a> Reasoner<'a> {
                 {
                     continue;
                 }
-                let (id, conclusion) = self.create_witness_node(&mut nodes, candidate, &mut ids)?;
+                let (id, conclusion) = self.create_witness_node(&mut nodes, candidate, &ids)?;
                 ids.insert(key.clone(), id);
                 match alternatives.get_mut(&key) {
                     Some(group) => {
@@ -7708,18 +7711,14 @@ fn cert_provenance(
     })
 }
 
-fn cert_resolution(
-    resolution: &Resolution,
-) -> Result<std_deduce_cert::Resolution, String> {
+fn cert_resolution(resolution: &Resolution) -> Result<std_deduce_cert::Resolution, String> {
     match resolution {
         Resolution::Defeated { winner, basis } => {
             let basis = match basis {
                 ResolutionBasis::Assumption => std_deduce_cert::ResolutionBasis::Assumption,
-                ResolutionBasis::Priority { edges } => {
-                    std_deduce_cert::ResolutionBasis::Priority {
-                        edges: cert_edges(edges)?,
-                    }
-                }
+                ResolutionBasis::Priority { edges } => std_deduce_cert::ResolutionBasis::Priority {
+                    edges: cert_edges(edges)?,
+                },
             };
             Ok(std_deduce_cert::Resolution::Defeated {
                 winner: cert_side(*winner),
@@ -7772,9 +7771,7 @@ fn cert_side(side: Side) -> std_deduce_cert::Side {
     }
 }
 
-fn cert_priority_edge(
-    edge: &PriorityEdge,
-) -> Result<std_deduce_cert::PriorityEdge, String> {
+fn cert_priority_edge(edge: &PriorityEdge) -> Result<std_deduce_cert::PriorityEdge, String> {
     let mut conditions = Vec::with_capacity(edge.records.len());
     for record in &edge.records {
         let template = cert_expr(&record.template, None, "优先级条件的声明形式")?;

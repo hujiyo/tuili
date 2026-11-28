@@ -1997,8 +1997,12 @@ impl PriorityGraph {
     /// recorded edge, aligned with the declaration that the declaration
     /// consistency check already confirmed identical.
     fn templates_for(&self, edge: &PriorityEdge) -> Option<&[Expr]> {
-        let declarations = self.declared.get(&(edge.winner.clone(), edge.loser.clone()))?;
-        let template_lists = self.templates.get(&(edge.winner.clone(), edge.loser.clone()))?;
+        let declarations = self
+            .declared
+            .get(&(edge.winner.clone(), edge.loser.clone()))?;
+        let template_lists = self
+            .templates
+            .get(&(edge.winner.clone(), edge.loser.clone()))?;
         declarations
             .iter()
             .position(|declared| same_declaration(declared, edge))
@@ -2011,7 +2015,9 @@ impl PriorityGraph {
         self.declared
             .get(&(edge.winner.clone(), edge.loser.clone()))
             .map(|declarations| {
-                declarations.iter().any(|declared| same_declaration(declared, edge))
+                declarations
+                    .iter()
+                    .any(|declared| same_declaration(declared, edge))
             })
             .unwrap_or(false)
     }
@@ -5239,11 +5245,7 @@ fn side_witness_bindings(
 /// Substitute the closed bindings of the two witnesses into an edge condition
 /// template, mirroring the reasoner's closure: `w.<p>` takes the winner
 /// bindings, `l.<q>` the loser bindings. A placeholder left open survives.
-fn close_condition(
-    pattern: &Expr,
-    winner: &[(String, Expr)],
-    loser: &[(String, Expr)],
-) -> Expr {
+fn close_condition(pattern: &Expr, winner: &[(String, Expr)], loser: &[(String, Expr)]) -> Expr {
     match pattern {
         Expr::Const(name) => {
             if let Some(rest) = name.strip_prefix("w.") {
@@ -5284,7 +5286,10 @@ fn validate_edge_conditions(
     edge: &PriorityEdge,
     templates: &[Expr],
 ) -> Result<(), CheckError> {
-    let fail = |message: String| CheckError { node: None, message };
+    let fail = |message: String| CheckError {
+        node: None,
+        message,
+    };
     if templates.is_empty() && !edge.conditions.is_empty() {
         return Err(fail(format!(
             "环境中「{} over {}」是无条件边，证书却记录了条件记录",
@@ -5313,8 +5318,7 @@ fn validate_edge_conditions(
     };
     let winner_bindings =
         side_witness_bindings(env, cert, winner_prop, &edge.winner).map_err(fail)?;
-    let loser_bindings =
-        side_witness_bindings(env, cert, loser_prop, &edge.loser).map_err(fail)?;
+    let loser_bindings = side_witness_bindings(env, cert, loser_prop, &edge.loser).map_err(fail)?;
     for (index, (record, template)) in edge.conditions.iter().zip(templates).enumerate() {
         let position = index + 1;
         if expression_key(&Expr::from(&record.template)) != expression_key(template) {
@@ -5328,9 +5332,8 @@ fn validate_edge_conditions(
                 "第 {position} 条条件按两侧绑定得到的形态与证书记录不一致",
             )));
         }
-        let evaluated = evaluate_arithmetic(env, &expected_instance).map_err(|error| {
-            fail(format!("第 {position} 条条件无法重算：{error}"))
-        })?;
+        let evaluated = evaluate_arithmetic(env, &expected_instance)
+            .map_err(|error| fail(format!("第 {position} 条条件无法重算：{error}")))?;
         let expected = std_deduce_kernel::builtin::truth_value(&evaluated);
         let recorded = record.holds.as_ref().copied();
         if recorded != expected {
@@ -5368,8 +5371,9 @@ fn pair_covered(
     if !graph.is_effective(winner_rule, loser_rule) {
         return Ok(false);
     }
-    let Some(declarations) =
-        graph.declared.get(&(winner_rule.to_owned(), loser_rule.to_owned()))
+    let Some(declarations) = graph
+        .declared
+        .get(&(winner_rule.to_owned(), loser_rule.to_owned()))
     else {
         return Ok(false);
     };

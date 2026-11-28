@@ -651,7 +651,9 @@ fn a_holding_instance_condition_decides_and_records_its_three_parts() {
     assert_exit(&exported, PROVED);
     let certificate = certificate_value(&exported);
     let edge = &certificate["conflicts"][0]["resolution"]["basis"]["edges"][0];
-    let records = edge["conditions"].as_array().expect("the edge records its condition");
+    let records = edge["conditions"]
+        .as_array()
+        .expect("the edge records its condition");
     assert_eq!(records.len(), 1, "{certificate}");
     let record = &records[0];
     assert_eq!(record["holds"], serde_json::json!(true), "{certificate}");
@@ -688,7 +690,9 @@ fn a_failed_instance_condition_leaves_the_conflict_unresolved() {
     let certificate = certificate_value(&exported);
     let reason = &certificate["conflicts"][0]["resolution"]["reason"];
     assert_eq!(reason["kind"], "condition_failed", "{certificate}");
-    let declared = reason["declared"].as_array().expect("declared edges recorded");
+    let declared = reason["declared"]
+        .as_array()
+        .expect("declared edges recorded");
     assert_eq!(declared.len(), 1, "{certificate}");
     let record = &declared[0]["conditions"][0];
     assert_eq!(record["holds"], serde_json::json!(false), "{certificate}");
@@ -708,12 +712,61 @@ fn a_tampered_condition_hold_fails_the_certificate_check() {
 
     let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
     assert_exit(&exported, PROVED);
-    let tampered = certificate_json(&exported).replace(
-        "\"holds\": true",
-        "\"holds\": false",
+    let tampered = certificate_json(&exported).replace("\"holds\": true", "\"holds\": false");
+    assert_ne!(
+        tampered,
+        certificate_json(&exported),
+        "the hold must be tampered"
     );
-    assert_ne!(tampered, certificate_json(&exported), "the hold must be tampered");
     let file = write_certificate(&temp, "condition-tamper.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    let out = stdout(&verified);
+    assert!(out.contains("逻辑校验：失败"), "{out}");
+}
+
+#[test]
+fn a_tampered_condition_template_fails_the_certificate_check() {
+    let temp = TempDir::new("condition-template-tamper");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let mut certificate = certificate_value(&exported);
+    let record =
+        &mut certificate["conflicts"][0]["resolution"]["basis"]["edges"][0]["conditions"][0];
+    let instance = record["instance"].clone();
+    record["template"] = instance;
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "condition-template-tamper.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    let out = stdout(&verified);
+    assert!(out.contains("逻辑校验：失败"), "{out}");
+}
+
+#[test]
+fn a_tampered_condition_instance_fails_the_certificate_check() {
+    let temp = TempDir::new("condition-instance-tamper");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let mut certificate = certificate_value(&exported);
+    let record =
+        &mut certificate["conflicts"][0]["resolution"]["basis"]["edges"][0]["conditions"][0];
+    let template = record["template"].clone();
+    record["instance"] = template;
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "condition-instance-tamper.json", &tampered);
 
     let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
     assert_exit(&verified, ERROR);

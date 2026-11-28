@@ -6047,10 +6047,7 @@ fn write_reason_basis(
 /// template, the closed instance and the evaluated truth value. An undecided
 /// condition prints an explicit `null`, and a false one is worded differently
 /// from one that could not be decided.
-fn write_reason_condition_records(
-    out: &mut impl Write,
-    edge: &std_deduce_reason::PriorityEdge,
-) {
+fn write_reason_condition_records(out: &mut impl Write, edge: &std_deduce_reason::PriorityEdge) {
     for record in edge.condition_records() {
         writeln!(out, "    条件模板：{}", print_expr(&record.template)).ok();
         writeln!(out, "    条件实例：{}", print_expr(&record.instance)).ok();
