@@ -5097,9 +5097,9 @@ fn validate_resolution(
                 let left = rule_side(priority, conflict, Side::Left).map_err(fail)?;
                 let right = rule_side(priority, conflict, Side::Right).map_err(fail)?;
                 let expected = priority.declared_between(&left, &right);
-                if !same_edge_multiset(&expected, declared).map_err(fail)? {
+                if !same_edge_multiset(priority, &expected, declared).map_err(fail)? {
                     return Err(fail(
-                        "记录的优先边与环境中两侧之间的全部声明不一致：漏列、多列或出处不符"
+                        "记录的优先边与环境中两侧之间的全部声明不一致：漏列、多列、出处或条件模板不符"
                             .to_owned(),
                     ));
                 }
@@ -5115,15 +5115,22 @@ fn validate_resolution(
                 if declared.is_empty() {
                     return Err(fail("记录为条件未决却没有任何相关优先边".to_owned()));
                 }
+                let recorded_failed = matches!(reason, UnresolvedReason::ConditionFailed { .. });
                 let left = rule_side(priority, conflict, Side::Left).map_err(fail)?;
                 let right = rule_side(priority, conflict, Side::Right).map_err(fail)?;
                 let expected = priority.declared_between(&left, &right);
-                if !same_edge_multiset(&expected, declared).map_err(fail)? {
+                if !same_edge_multiset(priority, &expected, declared).map_err(fail)? {
                     return Err(fail(
-                        "记录的优先边与环境中两侧之间的全部声明不一致：漏列、多列或出处不符"
+                        "记录的优先边与环境中两侧之间的全部声明不一致：漏列、多列、出处或条件模板不符"
                             .to_owned(),
                     ));
                 }
+                // Recompute each edge's condition class over every witness
+                // pair, then aggregate at conflict level. The reasoner classifies
+                // undecided before failed: an edge with an undecided clause on
+                // any pair is undecided unless some other pair fails; at
+                // conflict level an undecided edge outranks a failed one.
+                let mut edge_classes: Vec<ConditionClass> = Vec::new();
                 for edge in declared {
                     let winner_side = if left.iter().any(|rule| rule == &edge.winner) {
                         Side::Left
@@ -5136,7 +5143,25 @@ fn validate_resolution(
                             edge.winner, edge.loser
                         ))
                     })?;
-                    validate_edge_conditions(env, cert, conflict, winner_side, edge, templates)?;
+                    let class =
+                        validate_edge_conditions(env, cert, conflict, winner_side, edge, templates)?;
+                    edge_classes.push(class);
+                }
+                let recomputed = aggregate_condition_classes(&edge_classes);
+                match (recorded_failed, recomputed) {
+                    (false, ConditionClass::Failed) => {
+                        return Err(fail(
+                            "条件重算为不成立（condition_failed），证书却记为无法判定（condition_undecided）"
+                                .to_owned(),
+                        ));
+                    }
+                    (true, ConditionClass::Undecided) => {
+                        return Err(fail(
+                            "条件重算为无法判定（condition_undecided），证书却记为不成立（condition_failed）"
+                                .to_owned(),
+                        ));
+                    }
+                    _ => {}
                 }
                 let left_covers =
                     side_covered(env, cert, conflict, Side::Left, &left, &right, priority)
@@ -5213,22 +5238,30 @@ fn rule_side(
 /// with `rule`, and return its parameter bindings. The checker only reads
 /// nodes the certificate already records; it does not re-run the reasoner or
 /// fall back to a main witness.
+/// One recorded rule-application witness: its certificate node id (so an error
+/// can name the offending node) and its parameter bindings.
+struct Witness {
+    node: NodeId,
+    bindings: Vec<(String, Expr)>,
+}
+
 /// All recorded rule-application witnesses that derive `proposition` with
 /// `rule`, each with its parameter bindings. A witness is identified by the
 /// triple proposition + rule name + binding structure; when the same rule
 /// fires under several bindings, every distinct binding set is returned so
 /// the caller can lock onto the one its recorded instance closes to, instead
-/// of guessing the first or last match.
+/// of guessing the first or last match. Sets with an identical binding
+/// structure are deduplicated; the retained node id is the first occurrence.
 fn side_witness_sets(
     env: &Env,
     cert: &Certificate,
     proposition: &CertExpr,
     rule: &str,
-) -> Result<Vec<Vec<(String, Expr)>>, String> {
+) -> Result<Vec<Witness>, String> {
     let prop = Expr::from(proposition);
-    let mut sets: Vec<Vec<(String, Expr)>> = Vec::new();
+    let mut witnesses: Vec<Witness> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for node in &cert.nodes {
+    for (node_id, node) in cert.nodes.iter().enumerate() {
         let Node::RuleApplication {
             rule: node_rule,
             bindings,
@@ -5254,10 +5287,13 @@ fn side_witness_sets(
             .collect();
         let key = binding_set_key(&values);
         if seen.insert(key) {
-            sets.push(values);
+            witnesses.push(Witness {
+                node: node_id,
+                bindings: values,
+            });
         }
     }
-    Ok(sets)
+    Ok(witnesses)
 }
 
 /// Structural dedup key for a binding list: parameter names sorted, each
@@ -5276,8 +5312,14 @@ fn binding_set_key(bindings: &[(String, Expr)]) -> String {
 
 /// Substitute the closed bindings of the two witnesses into an edge condition
 /// template, mirroring the reasoner's closure: `w.<p>` takes the winner
-/// bindings, `l.<q>` the loser bindings. A placeholder left open survives.
-fn close_condition(pattern: &Expr, winner: &[(String, Expr)], loser: &[(String, Expr)]) -> Expr {
+/// bindings, `l.<q>` the loser bindings. A placeholder whose parameter is
+/// absent from the side's binding table is an explicit certificate mismatch:
+/// the checker never leaves a `w.`/`l.` placeholder open to be evaluated.
+fn close_condition(
+    pattern: &Expr,
+    winner: &[(String, Expr)],
+    loser: &[(String, Expr)],
+) -> Result<Expr, String> {
     match pattern {
         Expr::Const(name) => {
             if let Some(rest) = name.strip_prefix("w.") {
@@ -5286,23 +5328,81 @@ fn close_condition(pattern: &Expr, winner: &[(String, Expr)], loser: &[(String, 
                     .rev()
                     .find(|(key, _)| key == rest)
                     .map(|(_, value)| value.clone())
-                    .unwrap_or_else(|| pattern.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "条件占位 `w.{rest}` 在胜方见证的绑定表中缺失：证书绑定与规则实例不符"
+                        )
+                    })
             } else if let Some(rest) = name.strip_prefix("l.") {
                 loser
                     .iter()
                     .rev()
                     .find(|(key, _)| key == rest)
                     .map(|(_, value)| value.clone())
-                    .unwrap_or_else(|| pattern.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "条件占位 `l.{rest}` 在败方见证的绑定表中缺失：证书绑定与规则实例不符"
+                        )
+                    })
             } else {
-                pattern.clone()
+                Ok(pattern.clone())
             }
         }
-        Expr::App { func, arg } => Expr::App {
-            func: Box::new(close_condition(func, winner, loser)),
-            arg: Box::new(close_condition(arg, winner, loser)),
-        },
-        other => other.clone(),
+        Expr::App { func, arg } => Ok(Expr::App {
+            func: Box::new(close_condition(func, winner, loser)?),
+            arg: Box::new(close_condition(arg, winner, loser)?),
+        }),
+        other => Ok(other.clone()),
+    }
+}
+
+/// Recomputed status of one condition clause over a witness pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConditionClass {
+    /// Every clause evaluated to true for this pair.
+    Holds,
+    /// At least one clause evaluated to false: the edge is unavailable.
+    Failed,
+    /// No clause failed, but at least one could not be decided: the edge is
+    /// unavailable and the conflict stays open.
+    Undecided,
+}
+
+/// Evaluate one closed clause and classify it. A kernel evaluation error
+/// (overflow, arity or sort mismatch) propagates as an explicit failure; it
+/// is never collapsed into an undecided condition.
+fn classify_clause(env: &Env, instance: &Expr) -> Result<ConditionClass, String> {
+    let evaluated = evaluate_arithmetic(env, instance)
+        .map_err(|error| format!("条件实例无法求值：{error}"))?;
+    Ok(match std_deduce_kernel::builtin::truth_value(&evaluated) {
+        Some(true) => ConditionClass::Holds,
+        Some(false) => ConditionClass::Failed,
+        None => ConditionClass::Undecided,
+    })
+}
+
+/// Combine clause statuses the way the reasoner classifies an edge: one
+/// false clause makes the edge failed; otherwise an undecided clause makes it
+/// undecided; only all true clauses hold.
+fn combine_clause_classes(classes: &[ConditionClass]) -> ConditionClass {
+    if classes.iter().any(|class| *class == ConditionClass::Failed) {
+        ConditionClass::Failed
+    } else if classes.iter().any(|class| *class == ConditionClass::Undecided) {
+        ConditionClass::Undecided
+    } else {
+        ConditionClass::Holds
+    }
+}
+
+/// Combine edge statuses at conflict level: an undecided edge outranks a
+/// failed one, mirroring the reasoner's unresolved-reason ordering.
+fn aggregate_condition_classes(classes: &[ConditionClass]) -> ConditionClass {
+    if classes.iter().any(|class| *class == ConditionClass::Undecided) {
+        ConditionClass::Undecided
+    } else if classes.iter().any(|class| *class == ConditionClass::Failed) {
+        ConditionClass::Failed
+    } else {
+        ConditionClass::Holds
     }
 }
 
@@ -5317,122 +5417,178 @@ fn validate_edge_conditions(
     winner_side: Side,
     edge: &PriorityEdge,
     templates: &[Expr],
-) -> Result<(), CheckError> {
-    let fail = |message: String| CheckError {
-        node: None,
-        message,
-    };
+) -> Result<ConditionClass, CheckError> {
+    let fail = |node: Option<NodeId>, message: String| CheckError { node, message };
     if templates.is_empty() && !edge.conditions.is_empty() {
-        return Err(fail(format!(
-            "环境中「{} over {}」是无条件边，证书却记录了条件记录",
-            edge.winner, edge.loser
-        )));
+        return Err(fail(
+            None,
+            format!(
+                "环境中「{} over {}」是无条件边，证书却记录了条件记录",
+                edge.winner, edge.loser
+            ),
+        ));
     }
     if !templates.is_empty() && edge.conditions.is_empty() {
-        return Err(fail(format!(
-            "环境中「{} over {}」声明了实例条件，证书漏记条件记录",
-            edge.winner, edge.loser
-        )));
+        return Err(fail(
+            None,
+            format!(
+                "环境中「{} over {}」声明了实例条件，证书漏记条件记录",
+                edge.winner, edge.loser
+            ),
+        ));
     }
     if templates.len() != edge.conditions.len() {
-        return Err(fail(format!(
-            "条件条数不符：环境声明 {} 条，证书记录 {} 条",
-            templates.len(),
-            edge.conditions.len()
-        )));
+        return Err(fail(
+            None,
+            format!(
+                "条件条数不符：环境声明 {} 条，证书记录 {} 条",
+                templates.len(),
+                edge.conditions.len()
+            ),
+        ));
     }
     if templates.is_empty() && edge.conditions.is_empty() {
-        return Ok(());
+        return Ok(ConditionClass::Holds);
     }
     let (winner_prop, loser_prop) = match winner_side {
         Side::Left => (&conflict.left, &conflict.right),
         Side::Right => (&conflict.right, &conflict.left),
     };
-    let winner_sets = side_witness_sets(env, cert, winner_prop, &edge.winner).map_err(fail)?;
-    let loser_sets = side_witness_sets(env, cert, loser_prop, &edge.loser).map_err(fail)?;
-    if winner_sets.is_empty() {
-        return Err(fail(format!(
-            "定位不到规则 `{}` 在胜方结论「{}」下的见证节点：无法复核实例条件绑定",
-            edge.winner,
-            print_expr(&Expr::from(winner_prop))
-        )));
+    let winner_witnesses =
+        side_witness_sets(env, cert, winner_prop, &edge.winner).map_err(|error| fail(None, error))?;
+    let loser_witnesses =
+        side_witness_sets(env, cert, loser_prop, &edge.loser).map_err(|error| fail(None, error))?;
+    if winner_witnesses.is_empty() {
+        return Err(fail(
+            None,
+            format!(
+                "定位不到规则 `{}` 在胜方结论「{}」下的见证节点：无法复核实例条件绑定",
+                edge.winner,
+                print_expr(&Expr::from(winner_prop))
+            ),
+        ));
     }
-    if loser_sets.is_empty() {
-        return Err(fail(format!(
-            "定位不到规则 `{}` 在败方结论「{}」下的见证节点：无法复核实例条件绑定",
-            edge.loser,
-            print_expr(&Expr::from(loser_prop))
-        )));
+    if loser_witnesses.is_empty() {
+        return Err(fail(
+            None,
+            format!(
+                "定位不到规则 `{}` 在败方结论「{}」下的见证节点：无法复核实例条件绑定",
+                edge.loser,
+                print_expr(&Expr::from(loser_prop))
+            ),
+        ));
     }
     // Lock the specific winner/loser witness pair whose bindings close the
     // first recorded instance. When the same rule fires under several
     // bindings, the structural instance match disambiguates the pair; the
     // checker never guesses the first or last node, and a swapped side binding
-    // cannot reproduce the recorded instance.
-    let locked_pair: Option<(Vec<(String, Expr)>, Vec<(String, Expr)>)> =
-        match edge.conditions.first().zip(templates.first()) {
-            Some((first_record, first_template)) => {
-                let recorded_instance = expression_key(&Expr::from(&first_record.instance));
-                let mut matched: Option<(Vec<(String, Expr)>, Vec<(String, Expr)>)> = None;
-                for winner in &winner_sets {
-                    for loser in &loser_sets {
-                        let closed = close_condition(first_template, winner, loser);
-                        if expression_key(&closed) == recorded_instance {
-                            matched = Some((winner.clone(), loser.clone()));
-                            break;
-                        }
-                    }
-                    if matched.is_some() {
-                        break;
-                    }
-                }
-                Some(matched.ok_or_else(|| {
-                    fail(format!(
-                        "定位不到规则 `{}` / `{}` 与证书记录实例一致的见证绑定：条件绑定串侧或被调换",
-                        edge.winner, edge.loser
-                    ))
-                })?)
+    // cannot reproduce the recorded instance. Zero matches means the bindings
+    // were crossed or swapped; more than one match means the certificate is
+    // ambiguous and must not be resolved by picking one witness.
+    let recorded_instance = expression_key(&Expr::from(&edge.conditions[0].instance));
+    let first_template = &templates[0];
+    let mut matched: Vec<(&Witness, &Witness)> = Vec::new();
+    for winner in &winner_witnesses {
+        for loser in &loser_witnesses {
+            let Ok(closed) = close_condition(first_template, &winner.bindings, &loser.bindings)
+            else {
+                continue;
+            };
+            if expression_key(&closed) == recorded_instance {
+                matched.push((winner, loser));
             }
-            None => None,
-        };
-    let (winner_bindings, loser_bindings) = match locked_pair {
-        Some(pair) => pair,
-        None => (winner_sets[0].clone(), loser_sets[0].clone()),
+        }
+    }
+    let (locked_winner, locked_loser) = match matched.len() {
+        0 => {
+            return Err(fail(
+                Some(winner_witnesses[0].node),
+                format!(
+                    "定位不到规则 `{}` / `{}` 与证书记录实例一致的见证绑定：条件绑定串侧或被调换",
+                    edge.winner, edge.loser
+                ),
+            ));
+        }
+        1 => matched[0],
+        _ => {
+            return Err(fail(
+                Some(matched[0].0.node),
+                format!(
+                    "证书对规则 `{}` / `{}` 的记录实例同时匹配到 {} 组不同见证绑定：\
+                     证书存在歧义，必须按绑定结构精确到一组见证",
+                    edge.winner,
+                    edge.loser,
+                    matched.len()
+                ),
+            ));
+        }
     };
+    let winner_bindings = &locked_winner.bindings;
+    let loser_bindings = &locked_loser.bindings;
     for (index, (record, template)) in edge.conditions.iter().zip(templates).enumerate() {
         let position = index + 1;
         if expression_key(&Expr::from(&record.template)) != expression_key(template) {
-            return Err(fail(format!(
-                "第 {position} 条条件的声明形式与环境规则声明不一致",
-            )));
+            return Err(fail(
+                Some(locked_winner.node),
+                format!("第 {position} 条条件的声明形式与环境规则声明不一致"),
+            ));
         }
-        let expected_instance = close_condition(template, &winner_bindings, &loser_bindings);
+        let expected_instance = close_condition(template, winner_bindings, loser_bindings)
+            .map_err(|error| fail(Some(locked_winner.node), format!("第 {position} 条条件：{error}")))?;
         if expression_key(&Expr::from(&record.instance)) != expression_key(&expected_instance) {
-            return Err(fail(format!(
-                "第 {position} 条条件按两侧绑定得到的形态与证书记录不一致",
-            )));
+            return Err(fail(
+                Some(locked_winner.node),
+                format!("第 {position} 条条件按两侧绑定得到的形态与证书记录不一致"),
+            ));
         }
         let evaluated = evaluate_arithmetic(env, &expected_instance)
-            .map_err(|error| fail(format!("第 {position} 条条件无法重算：{error}")))?;
+            .map_err(|error| fail(Some(locked_winner.node), format!("第 {position} 条条件无法重算：{error}")))?;
         let expected = std_deduce_kernel::builtin::truth_value(&evaluated);
         let recorded = record.holds.as_ref().copied();
         if recorded != expected {
-            return Err(fail(format!(
-                "第 {position} 条条件记录的真值与重算结果不一致（记录 {}，重算 {}）",
-                match recorded {
-                    Some(true) => "true",
-                    Some(false) => "false",
-                    None => "null",
-                },
-                match expected {
-                    Some(true) => "true",
-                    Some(false) => "false",
-                    None => "null",
-                }
-            )));
+            return Err(fail(
+                Some(locked_winner.node),
+                format!(
+                    "第 {position} 条条件记录的真值与重算结果不一致（记录 {}，重算 {}）",
+                    match recorded {
+                        Some(true) => "true",
+                        Some(false) => "false",
+                        None => "null",
+                    },
+                    match expected {
+                        Some(true) => "true",
+                        Some(false) => "false",
+                        None => "null",
+                    }
+                ),
+            ));
         }
     }
-    Ok(())
+    // Reclassify the edge over every winner witness × loser witness pair, the
+    // same way the reasoner does: a failed clause on any pair makes the edge
+    // failed; otherwise an undecided clause on any pair makes it undecided.
+    let mut edge_class = ConditionClass::Holds;
+    for winner in &winner_witnesses {
+        for loser in &loser_witnesses {
+            let mut classes: Vec<ConditionClass> = Vec::new();
+            for template in templates {
+                let instance = close_condition(template, &winner.bindings, &loser.bindings)
+                    .map_err(|error| fail(Some(winner.node), error))?;
+                classes.push(classify_clause(env, &instance).map_err(|error| {
+                    fail(Some(winner.node), format!("条件实例无法求值：{error}"))
+                })?);
+            }
+            let pair_class = combine_clause_classes(&classes);
+            edge_class = match (edge_class, pair_class) {
+                (ConditionClass::Failed, _) | (_, ConditionClass::Failed) => ConditionClass::Failed,
+                (ConditionClass::Undecided, _) | (_, ConditionClass::Undecided) => {
+                    ConditionClass::Undecided
+                }
+                _ => ConditionClass::Holds,
+            };
+        }
+    }
+    Ok(edge_class)
 }
 
 /// Whether one winner rule covers one loser rule under the environment's
@@ -5476,9 +5632,9 @@ fn pair_covered(
     if unconditional {
         return Ok(true);
     }
-    let winner_sets = side_witness_sets(env, cert, winner_prop, winner_rule)?;
-    let loser_sets = side_witness_sets(env, cert, loser_prop, loser_rule)?;
-    if winner_sets.is_empty() || loser_sets.is_empty() {
+    let winner_witnesses = side_witness_sets(env, cert, winner_prop, winner_rule)?;
+    let loser_witnesses = side_witness_sets(env, cert, loser_prop, loser_rule)?;
+    if winner_witnesses.is_empty() || loser_witnesses.is_empty() {
         return Err(format!(
             "定位不到规则 `{winner_rule}` / `{loser_rule}` 的见证节点：无法复核实例条件覆盖"
         ));
@@ -5486,8 +5642,8 @@ fn pair_covered(
     // Universal coverage: every winner witness instance must cover every loser
     // witness instance. The same rule firing under several bindings produces
     // several witness sets; each binding pair is judged independently.
-    for winner in &winner_sets {
-        for loser in &loser_sets {
+    for winner in &winner_witnesses {
+        for loser in &loser_witnesses {
             let mut covered = false;
             for (index, _edge) in declarations.iter().enumerate() {
                 let templates = template_lists
@@ -5500,7 +5656,7 @@ fn pair_covered(
                 }
                 let mut all_true = true;
                 for template in templates {
-                    let instance = close_condition(template, winner, loser);
+                    let instance = close_condition(template, &winner.bindings, &loser.bindings)?;
                     let evaluated = evaluate_arithmetic(env, &instance)
                         .map_err(|error| format!("条件实例无法求值：{error}"))?;
                     if std_deduce_kernel::builtin::truth_value(&evaluated) != Some(true) {
@@ -5546,17 +5702,37 @@ fn side_covered(
 
 /// Compare two lists of priority edges as multisets, independent of order.
 ///
-/// The full serialized edge is the comparison key, so the declaring module or
-/// rule, the clause and every source field (in order) must match.
-fn same_edge_multiset(expected: &[PriorityEdge], actual: &[PriorityEdge]) -> Result<bool, String> {
+/// The comparison key extends to the condition templates: two edges with the
+/// same direction, origin and sources but different condition clauses are
+/// distinct declarations, so swapping or dropping a clause must be caught.
+/// The evaluated instance/holds records are not part of declaration identity;
+/// they are rechecked per record.
+fn same_edge_multiset(
+    graph: &PriorityGraph,
+    expected: &[PriorityEdge],
+    actual: &[PriorityEdge],
+) -> Result<bool, String> {
     if expected.len() != actual.len() {
         return Ok(false);
     }
-    let mut expected = canonical_edges(expected)?;
-    let mut actual = canonical_edges(actual)?;
-    expected.sort();
-    actual.sort();
-    Ok(expected == actual)
+    let mut expected_keys: Vec<String> = expected
+        .iter()
+        .map(|edge| {
+            let templates = expected_templates(graph, edge);
+            edge_declaration_key(edge, &templates)
+        })
+        .collect::<Result<_, _>>()?;
+    let mut actual_keys: Vec<String> = actual
+        .iter()
+        .map(|edge| {
+            let templates: Vec<Expr> =
+                edge.conditions.iter().map(|record| Expr::from(&record.template)).collect();
+            edge_declaration_key(edge, &templates)
+        })
+        .collect::<Result<_, _>>()?;
+    expected_keys.sort();
+    actual_keys.sort();
+    Ok(expected_keys == actual_keys)
 }
 
 /// Whether two edges declare the same order: direction, declaring module or
@@ -5566,16 +5742,36 @@ fn same_declaration(a: &PriorityEdge, b: &PriorityEdge) -> bool {
     a.winner == b.winner && a.loser == b.loser && a.origin == b.origin
 }
 
-fn canonical_edges(edges: &[PriorityEdge]) -> Result<Vec<String>, String> {
-    edges
+/// The environment condition templates for the expected declaration matching
+/// `edge`, aligned through the declaration position.
+fn expected_templates(graph: &PriorityGraph, edge: &PriorityEdge) -> Vec<Expr> {
+    let Some(declarations) = graph.declared.get(&(edge.winner.clone(), edge.loser.clone())) else {
+        return Vec::new();
+    };
+    let Some(template_lists) = graph.templates.get(&(edge.winner.clone(), edge.loser.clone())) else {
+        return Vec::new();
+    };
+    declarations
         .iter()
-        .map(|edge| {
-            let mut declaration = edge.clone();
-            declaration.conditions = Vec::new();
-            serde_json::to_string(&declaration)
-                .map_err(|error| format!("优先边无法序列化，不能比较：{error}"))
-        })
-        .collect()
+        .position(|declared| same_declaration(declared, edge))
+        .and_then(|index| template_lists.get(index).cloned())
+        .unwrap_or_default()
+}
+
+/// Serialize the declaration plus its sorted condition-template keys. The
+/// evaluated instance and `holds` are deliberately excluded: they are
+/// rechecked against the witness bindings, not compared as declaration
+/// identity.
+fn edge_declaration_key(edge: &PriorityEdge, templates: &[Expr]) -> Result<String, String> {
+    let mut declaration = edge.clone();
+    declaration.conditions = Vec::new();
+    let mut key = serde_json::to_string(&declaration)
+        .map_err(|error| format!("优先边无法序列化，不能比较：{error}"))?;
+    let mut template_keys: Vec<String> = templates.iter().map(expression_key).collect();
+    template_keys.sort();
+    key.push('|');
+    key.push_str(&template_keys.join(","));
+    Ok(key)
 }
 
 /// Every environment fact whose declared type is a proposition, keyed by its
