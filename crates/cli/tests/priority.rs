@@ -1034,7 +1034,9 @@ fn a_certificate_fabricating_a_condition_on_an_unconditional_edge_fails_the_chec
     let source_case = condition_case(&source, 3000, 9000);
     let source_exported = load_and(&source, &source_case, &format!(":cert {GOAL_SPECIAL}"));
     assert_exit(&source_exported, PROVED);
-    let record = certificate_value(&source_exported)["conflicts"][0]["resolution"]["basis"]["edges"][0]["conditions"][0].clone();
+    let record = certificate_value(&source_exported)["conflicts"][0]["resolution"]["basis"]
+        ["edges"][0]["conditions"][0]
+        .clone();
 
     let temp = TempDir::new("condition-fabricate-tamper");
     install_condition_packs(&temp);
@@ -1352,7 +1354,7 @@ fn an_unconditional_edge_coexists_with_a_conditional_edge_same_direction() {
     let has_unconditional = edges.as_array().unwrap().iter().any(|edge| {
         edge["conditions"]
             .as_array()
-            .map_or(true, |conditions| conditions.is_empty())
+            .is_none_or(|conditions| conditions.is_empty())
     });
     assert!(has_unconditional, "{certificate}");
 

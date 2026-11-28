@@ -6088,9 +6088,7 @@ fn close_condition(
                     .rev()
                     .find(|(k, _)| *k == key)
                     .map(|(_, v)| v.clone())
-                    .ok_or_else(|| {
-                        format!("条件占位 `w.{rest}` 在胜方见证绑定表中缺失")
-                    })
+                    .ok_or_else(|| format!("条件占位 `w.{rest}` 在胜方见证绑定表中缺失"))
             } else if let Some(rest) = n.strip_prefix("l.") {
                 let key = std_deduce_kernel::name(rest);
                 loser
@@ -6098,9 +6096,7 @@ fn close_condition(
                     .rev()
                     .find(|(k, _)| *k == key)
                     .map(|(_, v)| v.clone())
-                    .ok_or_else(|| {
-                        format!("条件占位 `l.{rest}` 在败方见证绑定表中缺失")
-                    })
+                    .ok_or_else(|| format!("条件占位 `l.{rest}` 在败方见证绑定表中缺失"))
             } else {
                 Ok(p.clone())
             }
