@@ -7,9 +7,9 @@
 //! `cert::check` / `cert::kernel_proof` rather than trusted.
 
 use std_deduce_cert::{
-    check, kernel_proof, ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind,
-    ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate, Conflict,
-    EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Interpretation,
+    check, kernel_proof, Alternative, ApplicabilityBasis, ApplicabilityReason,
+    ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate,
+    Conflict, EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Interpretation,
     InterpretationDirection, Metadata, Node, ObligationKind, OpenObligation, Provenance,
     Resolution, RuleApplicability, Source, UnresolvedReason,
 };
@@ -352,6 +352,12 @@ fn conflict_certificate(lib: &Library) -> Certificate {
     // Keep the root out of the conflict so the check exercises the conflict
     // record rather than failing the root.
     cert.root = Some(0);
+    cert.open_obligations.push(OpenObligation {
+        id: "conflict-0".to_owned(),
+        kind: ObligationKind::UnresolvedConflict,
+        description: "冲突尚未裁决，需要人判断".to_owned(),
+        nodes: Vec::new(),
+    });
     cert
 }
 
@@ -665,7 +671,11 @@ fn rule_root_certificate(lib: &Library) -> Certificate {
             },
         ],
         root: Some(1),
-        alternatives: Vec::new(),
+        alternatives: vec![Alternative {
+            proposition: atom_expr("重大", "甲"),
+            witnesses: vec![1],
+            truncated: false,
+        }],
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),

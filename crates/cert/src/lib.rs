@@ -208,9 +208,10 @@
 //! instance or the root assumption is never presented as unconditional. An
 //! enabled interpretation that licenses the concept releases the obligation —
 //! the sourced interpretation is the explicit human reading — and the proof then
-//! labels as `依赖假设`, not as unconditionally verified. The checker does
-//! not re-derive the rule instances named by `left_by` / `right_by` and does
-//! not judge the legal effect of a citation.
+//! labels as `依赖假设`, not as unconditionally verified. The conflict
+//! provenance is re-derived inside the certificate: each listed rule or
+//! universal instance must have a node that concludes the conflict
+//! proposition, and the checker does not judge the legal effect of a citation.
 //!
 //! ## Rendering
 //!

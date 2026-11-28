@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use std_deduce_cert::{
-    check, ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind, ApplicabilityVerdict,
-    Assumption, Binding, CertExpr, Certificate, EnvironmentIdentity, Explicit, FactIdentity,
-    FormatVersion, Metadata, Node, ObligationKind, RuleApplicability,
+    check, Alternative, ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind,
+    ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate, EnvironmentIdentity,
+    Explicit, FactIdentity, FormatVersion, Metadata, Node, ObligationKind, RuleApplicability,
+    Source,
 };
 use std_deduce_kernel::Expr;
 use std_deduce_lang::Library;
@@ -53,6 +54,22 @@ fn session(name: &str, commands: &[String]) -> Output {
     let mut all = vec![format!(":load {}", example(name).display())];
     all.extend_from_slice(commands);
     run(all)
+}
+
+/// The citation the kernel-node theory declares on its fact and rule.
+fn fixture_source() -> Source {
+    Source {
+        text: "测试".to_owned(),
+        locator: "夹具".to_owned(),
+        version: String::new(),
+        effective: None,
+        note: String::new(),
+        quote: String::new(),
+        url: String::new(),
+        jurisdiction: String::new(),
+        retrieved_at: String::new(),
+        hash: String::new(),
+    }
 }
 
 /// The record of a rule declared without any scope.
@@ -353,7 +370,7 @@ fn tampered_conclusion_or_binding_is_rejected() {
         assumptions: vec![Assumption {
             proposition: truth.clone(),
             identity: FactIdentity::UserAsserted,
-            sources: Vec::new(),
+            sources: vec![fixture_source()],
             label: None,
             occurred_at: Explicit::none(),
             occurred_in: Explicit::none(),
@@ -366,7 +383,7 @@ fn tampered_conclusion_or_binding_is_rejected() {
                 guards: Vec::new(),
                 computed: None,
                 rule: "恒真".to_owned(),
-                conclusion: truth,
+                conclusion: truth.clone(),
                 premises: vec![0],
                 bindings: vec![Binding {
                     parameter: "x".to_owned(),
@@ -374,12 +391,16 @@ fn tampered_conclusion_or_binding_is_rejected() {
                         name: "甲".to_owned(),
                     },
                 }],
-                sources: Vec::new(),
+                sources: vec![fixture_source()],
                 applicability: unscoped_applicability(),
             },
         ],
         root: Some(1),
-        alternatives: Vec::new(),
+        alternatives: vec![Alternative {
+            proposition: truth,
+            witnesses: vec![1],
+            truncated: false,
+        }],
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),

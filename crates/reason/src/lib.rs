@@ -3684,7 +3684,27 @@ impl<'a> Reasoner<'a> {
                 conclusion: instance.conclusion.clone(),
                 sources: instance.sources.clone(),
             });
-            ids.insert(key, id);
+            ids.insert(key.clone(), id);
+            // The contested instance is a derivation node, so its conclusion's
+            // witness group must list it; the checker requires every derivation
+            // node to appear in the group of its own conclusion.
+            match alternatives.get_mut(&key) {
+                Some(group) => {
+                    if !group.witnesses.contains(&id) {
+                        group.witnesses.push(id);
+                    }
+                }
+                None => {
+                    alternatives.insert(
+                        key,
+                        WitnessGroup {
+                            proposition: instance.conclusion.clone(),
+                            witnesses: vec![id],
+                            truncated: false,
+                        },
+                    );
+                }
+            }
         }
 
         // Interpretation steps come after the facts and rule conclusions they

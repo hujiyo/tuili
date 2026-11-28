@@ -8,15 +8,19 @@
 mod common;
 use common::{stderr, stdout};
 
+use std::fs;
 use std::process::Output;
 
 use std_deduce_cert::{
-    ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind, ApplicabilityVerdict,
-    Binding, CertExpr, Certificate, Explicit, FactIdentity, Node, Resolution, ResolutionBasis,
-    RuleApplicability, Side, UnresolvedReason,
+    Alternative, ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind,
+    ApplicabilityVerdict, Binding, CertExpr, Certificate, Explicit, FactIdentity, Node,
+    ObligationKind, OpenObligation, Resolution, ResolutionBasis, RuleApplicability, Side, Source,
+    UnresolvedReason,
 };
+use std_deduce_kernel::name;
 use std_deduce_kernel::pretty::print_expr;
 use std_deduce_kernel::Expr;
+use std_deduce_lang::Library;
 
 const PROVED: i32 = 0;
 const GAP_OR_CONFLICT: i32 = 1;
@@ -89,6 +93,22 @@ fn verify_cert(theory: &TempFile, tag: &str, certificate: &Certificate) -> Outpu
     let json = certificate.to_json_pretty().unwrap();
     let file = TempFile::new(tag, "json", &json);
     session(theory, &[&format!(":verify-cert {}", file.path.display())])
+}
+
+/// The citation the environment declaration records, mirrored onto a forged
+/// certificate node so provenance checks compare against the declaration.
+fn declared_sources(theory: &TempFile, decl: &str) -> Vec<Source> {
+    let source = fs::read_to_string(&theory.path).expect("read theory");
+    let mut library = Library::new();
+    library.load("theory", &source).expect("load theory");
+    library
+        .env
+        .get(&name(decl))
+        .expect("the declaration exists")
+        .sources
+        .iter()
+        .map(Source::from)
+        .collect()
 }
 
 /// The assumption a certificate records for `proposition`.
@@ -607,6 +627,7 @@ fn deleting_the_conflict_and_rerooting_at_a_defeated_rule_is_rejected() {
     let value = CertExpr::try_from(&Expr::constant("甲"))
         .expect("the binding value is a certificate expression");
     let root = certificate.nodes.len();
+    let conclusion_clone = conclusion.clone();
     certificate.nodes.push(Node::RuleApplication {
         choices: Vec::new(),
         guards: Vec::new(),
@@ -618,7 +639,7 @@ fn deleting_the_conflict_and_rerooting_at_a_defeated_rule_is_rejected() {
             parameter: "x".to_owned(),
             value,
         }],
-        sources: Vec::new(),
+        sources: declared_sources(&theory, "拒绝"),
         applicability: Box::new(RuleApplicability {
             verdict: ApplicabilityVerdict::Unchecked,
             basis: ApplicabilityBasis::default(),
@@ -626,6 +647,11 @@ fn deleting_the_conflict_and_rerooting_at_a_defeated_rule_is_rejected() {
                 ApplicabilityReasonKind::RuleHasNoScope,
             )),
         }),
+    });
+    certificate.alternatives.push(Alternative {
+        proposition: conclusion_clone,
+        witnesses: vec![root],
+        truncated: false,
     });
     certificate.conflicts.clear();
     certificate.root = Some(root);
@@ -702,6 +728,7 @@ rule 推定有罪 :
     let value = CertExpr::try_from(&Expr::constant("李四"))
         .expect("the binding value is a certificate expression");
     let branch = certificate.nodes.len();
+    let conclusion_clone = conclusion.clone();
     certificate.nodes.push(Node::RuleApplication {
         choices: Vec::new(),
         guards: Vec::new(),
@@ -713,7 +740,7 @@ rule 推定有罪 :
             parameter: "p".to_owned(),
             value,
         }],
-        sources: Vec::new(),
+        sources: declared_sources(&theory, "推定有罪"),
         applicability: Box::new(RuleApplicability {
             verdict: ApplicabilityVerdict::Unchecked,
             basis: ApplicabilityBasis::default(),
@@ -722,7 +749,13 @@ rule 推定有罪 :
             )),
         }),
     });
+    certificate.alternatives.push(Alternative {
+        proposition: conclusion_clone,
+        witnesses: vec![branch],
+        truncated: false,
+    });
     certificate.conflicts.clear();
+    certificate.open_obligations.clear();
     assert!(
         certificate.root != Some(branch),
         "the appended branch must stay off the root chain"
@@ -793,7 +826,24 @@ axiom 未批准 : 不批准 甲
         })
         .expect("the strict fact has an assumption node");
     certificate.root = Some(root);
+    let gap_node = certificate
+        .nodes
+        .iter()
+        .position(|node| matches!(node, Node::Gap { .. }))
+        .expect("the certificate still carries its gap node");
     certificate.open_obligations.clear();
+    certificate.open_obligations.push(OpenObligation {
+        id: format!("gap-{gap_node}"),
+        kind: ObligationKind::MissingPremise,
+        description: "前提未能证明".to_owned(),
+        nodes: vec![gap_node],
+    });
+    certificate.open_obligations.push(OpenObligation {
+        id: "conflict-0".to_owned(),
+        kind: ObligationKind::UnresolvedConflict,
+        description: "冲突尚未裁决，需要人判断".to_owned(),
+        nodes: Vec::new(),
+    });
 
     let verified = verify_cert(&theory, "two-strict-standoff", &certificate);
     let out = stdout(&verified);
