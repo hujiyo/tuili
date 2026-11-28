@@ -20,6 +20,7 @@ const UNRESOLVED: i32 = 1;
 const ERROR: i32 = 2;
 
 const GOAL_SPECIAL: &str = "pkg.vocab.应适用 pkg.vocab.特别法 pkg.vocab.甲案";
+const GOAL_GENERAL: &str = "pkg.vocab.应适用 pkg.vocab.一般法 pkg.vocab.甲案";
 const GOAL_CYCLE_A: &str = "pkg.vocab.应适用 pkg.cycle.法A pkg.vocab.甲案";
 
 const VOCAB: &str = r#"
@@ -166,14 +167,70 @@ priority pkg.special.适用特别法 over pkg.general.适用一般法 when (le l
   source text "中华人民共和国立法法" locator "第九十二条" version "2023"
 "#;
 
+/// A condition over the case individual, which is not an Int/Date literal:
+/// the comparison cannot reduce to a boolean, so the edge is undecided.
+const ORDER_UNDECIDED: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.order
+
+priority pkg.special.适用特别法 over pkg.general.适用一般法 when (le w.c l.c)
+  source text "中华人民共和国立法法" locator "第九十二条" version "2023"
+"#;
+
+/// Reverse direction: general outranks special when the general amount is no
+/// greater than the special amount.
+const ORDER_REVERSE: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.order
+
+priority pkg.general.适用一般法 over pkg.special.适用特别法 when (le w.a l.a)
+  source text "反向裁决" locator "第一条" version "2023"
+"#;
+
+/// Both directions declared, each with a condition that holds for the pair:
+/// mutual coverage, so the conflict stays unresolved.
+const ORDER_BIDIR: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.order
+
+priority pkg.special.适用特别法 over pkg.general.适用一般法 when (le l.a w.a)
+  source text "双向" locator "第一条" version "2023"
+priority pkg.general.适用一般法 over pkg.special.适用特别法 when (le w.a l.a)
+  source text "双向" locator "第二条" version "2023"
+"#;
+
 fn condition_case(temp: &TempDir, general: i64, special: i64) -> PathBuf {
+    condition_case_with(
+        temp,
+        general,
+        special,
+        &["pkg.vocab", "pkg.general", "pkg.special", "pkg.order"],
+        "case.std",
+    )
+}
+
+fn condition_case_with(
+    temp: &TempDir,
+    general: i64,
+    special: i64,
+    imports: &[&str],
+    name: &str,
+) -> PathBuf {
+    let import_lines = imports
+        .iter()
+        .map(|import| format!("import {import}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let text = format!(
-        "import pkg.vocab\nimport pkg.general\nimport pkg.special\nimport pkg.order\n\
+        "{import_lines}\n\
          axiom 事实 : pkg.vocab.是本案 pkg.vocab.甲案\n  source text \"案件材料\" locator \"一\"\n\
          axiom 一般金额 : pkg.vocab.一般金额 pkg.vocab.甲案 {general}\n  source text \"卷宗\" locator \"一般\"\n\
          axiom 特别金额 : pkg.vocab.特别金额 pkg.vocab.甲案 {special}\n  source text \"卷宗\" locator \"特别\"\n"
     );
-    temp.write("case.std", &text)
+    temp.write(name, &text)
 }
 
 fn install_condition_packs(temp: &TempDir) {
@@ -772,4 +829,156 @@ fn a_tampered_condition_instance_fails_the_certificate_check() {
     assert_exit(&verified, ERROR);
     let out = stdout(&verified);
     assert!(out.contains("逻辑校验：失败"), "{out}");
+}
+
+#[test]
+fn an_unreducible_condition_leaves_the_conflict_undecided_with_null() {
+    let temp = TempDir::new("condition-undecided");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_UNDECIDED);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let why = load_and(&temp, &case, &format!(":why {GOAL_SPECIAL}"));
+    assert_exit(&why, UNRESOLVED);
+    let out = stdout(&why);
+    assert!(out.contains("冲突未决"), "{out}");
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, UNRESOLVED);
+    let certificate = certificate_value(&exported);
+    let reason = &certificate["conflicts"][0]["resolution"]["reason"];
+    assert_eq!(reason["kind"], "condition_undecided", "{certificate}");
+    let record = &reason["declared"][0]["conditions"][0];
+    assert_eq!(record["holds"], serde_json::Value::Null, "{certificate}");
+
+    let file = write_certificate(&temp, "condition-undecided.json", &certificate_json(&exported));
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, UNRESOLVED);
+}
+
+#[test]
+fn a_null_hold_recorded_as_true_fails_the_certificate_check() {
+    let temp = TempDir::new("condition-null-true");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_UNDECIDED);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, UNRESOLVED);
+    let mut certificate = certificate_value(&exported);
+    let record =
+        &mut certificate["conflicts"][0]["resolution"]["reason"]["declared"][0]["conditions"][0];
+    record["holds"] = serde_json::json!(true);
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "condition-null-true.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    assert!(
+        stdout(&verified).contains("逻辑校验：失败"),
+        "{}",
+        stdout(&verified)
+    );
+}
+
+#[test]
+fn a_null_hold_recorded_as_false_fails_the_certificate_check() {
+    let temp = TempDir::new("condition-null-false");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_UNDECIDED);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, UNRESOLVED);
+    let mut certificate = certificate_value(&exported);
+    let record =
+        &mut certificate["conflicts"][0]["resolution"]["reason"]["declared"][0]["conditions"][0];
+    record["holds"] = serde_json::json!(false);
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "condition-null-false.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    assert!(
+        stdout(&verified).contains("逻辑校验：失败"),
+        "{}",
+        stdout(&verified)
+    );
+}
+
+#[test]
+fn a_holding_reverse_condition_makes_the_loser_side_win() {
+    let temp = TempDir::new("condition-reverse");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_REVERSE);
+    temp.lock();
+    // General 3000 ≤ special 9000, so the reverse edge (general over special)
+    // holds and the general conclusion wins.
+    let case = condition_case(&temp, 3000, 9000);
+
+    let why = load_and(&temp, &case, &format!(":why {GOAL_GENERAL}"));
+    assert_exit(&why, PROVED);
+    let out = stdout(&why);
+    assert!(stderr(&why).is_empty(), "{}", stderr(&why));
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_GENERAL}"));
+    assert_exit(&exported, PROVED);
+    let certificate = certificate_value(&exported);
+    let edge = &certificate["conflicts"][0]["resolution"]["basis"]["edges"][0];
+    assert_eq!(edge["winner"], "pkg.general.适用一般法", "{certificate}");
+    assert_eq!(edge["loser"], "pkg.special.适用特别法", "{certificate}");
+
+    let file = write_certificate(&temp, "condition-reverse.json", &certificate_json(&exported));
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, PROVED);
+}
+
+#[test]
+fn conditions_holding_in_both_directions_leave_the_conflict_unresolved() {
+    let temp = TempDir::new("condition-bidir");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_BIDIR);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, UNRESOLVED);
+    let certificate = certificate_value(&exported);
+    let resolution = &certificate["conflicts"][0]["resolution"];
+    assert_eq!(resolution["kind"], "unresolved", "{certificate}");
+}
+
+#[test]
+fn a_conditional_certificate_does_not_depend_on_the_import_order() {
+    let temp = TempDir::new("condition-load-order");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    let first = condition_case_with(
+        &temp,
+        3000,
+        9000,
+        &["pkg.vocab", "pkg.general", "pkg.special", "pkg.order"],
+        "first.std",
+    );
+    let second = condition_case_with(
+        &temp,
+        3000,
+        9000,
+        &["pkg.vocab", "pkg.special", "pkg.general", "pkg.order"],
+        "second.std",
+    );
+
+    let first_cert = load_and(&temp, &first, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&first_cert, PROVED);
+    let second_cert = load_and(&temp, &second, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&second_cert, PROVED);
+    assert_eq!(
+        certificate_json(&first_cert),
+        certificate_json(&second_cert),
+        "the import order must not change the conditional certificate"
+    );
 }
