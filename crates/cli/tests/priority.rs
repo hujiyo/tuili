@@ -921,7 +921,6 @@ fn a_holding_reverse_condition_makes_the_loser_side_win() {
 
     let why = load_and(&temp, &case, &format!(":why {GOAL_GENERAL}"));
     assert_exit(&why, PROVED);
-    let out = stdout(&why);
     assert!(stderr(&why).is_empty(), "{}", stderr(&why));
 
     let exported = load_and(&temp, &case, &format!(":cert {GOAL_GENERAL}"));
@@ -982,3 +981,59 @@ fn a_conditional_certificate_does_not_depend_on_the_import_order() {
         "the import order must not change the conditional certificate"
     );
 }
+
+#[test]
+fn a_failed_condition_recorded_as_undecided_fails_the_check() {
+    let temp = TempDir::new("condition-failed-as-undecided");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    // The condition recomputes to false for this pair.
+    let case = condition_case(&temp, 9000, 3000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, UNRESOLVED);
+    let mut certificate = certificate_value(&exported);
+    let reason_kind = certificate["conflicts"][0]["resolution"]["reason"]["kind"].clone();
+    assert_eq!(reason_kind, "condition_failed");
+    certificate["conflicts"][0]["resolution"]["reason"]["kind"] =
+        serde_json::json!("condition_undecided");
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "failed-as-undecided.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    assert!(
+        stdout(&verified).contains("逻辑校验：失败"),
+        "{}",
+        stdout(&verified)
+    );
+}
+
+#[test]
+fn an_undecided_condition_recorded_as_failed_fails_the_check() {
+    let temp = TempDir::new("condition-undecided-as-failed");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_UNDECIDED);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, UNRESOLVED);
+    let mut certificate = certificate_value(&exported);
+    let reason_kind = certificate["conflicts"][0]["resolution"]["reason"]["kind"].clone();
+    assert_eq!(reason_kind, "condition_undecided");
+    certificate["conflicts"][0]["resolution"]["reason"]["kind"] =
+        serde_json::json!("condition_failed");
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "undecided-as-failed.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    assert!(
+        stdout(&verified).contains("逻辑校验：失败"),
+        "{}",
+        stdout(&verified)
+    );
+}
+
