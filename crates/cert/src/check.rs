@@ -1892,7 +1892,8 @@ impl PriorityGraph {
                 (PriorityClause::Prefer, &rule.prefers),
             ] {
                 for target in targets {
-                    let Some(target_decl) = env.get(target) else {
+                    let target_name = target.rule.as_ref();
+                    let Some(target_decl) = env.get(target_name) else {
                         continue;
                     };
                     let DeclKind::Rule(target_rule) = &target_decl.kind else {
@@ -1909,13 +1910,13 @@ impl PriorityGraph {
                                 decl.name,
                                 clause_label(clause),
                                 package_label(target_rule.declared_in.as_deref()),
-                                target
+                                target_name
                             ),
                         });
                     }
                     let (winner, loser) = match clause {
-                        PriorityClause::DefeatedBy => (target.to_string(), decl.name.to_string()),
-                        PriorityClause::Prefer => (decl.name.to_string(), target.to_string()),
+                        PriorityClause::DefeatedBy => (target_name.to_string(), decl.name.to_string()),
+                        PriorityClause::Prefer => (decl.name.to_string(), target_name.to_string()),
                     };
                     insert_priority(
                         &mut declared,

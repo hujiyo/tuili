@@ -533,7 +533,7 @@ pub enum Provenance {
 /// A conflict is never decided by an internal preference: it is either
 /// defeated by a declared priority or by the strictness of a fact, or it is
 /// reported as unresolved with the reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
     /// One side wins.
     Defeated {
@@ -550,7 +550,7 @@ pub enum Resolution {
 }
 
 /// Why the winning side of a defeated conflict wins.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ResolutionBasis {
     /// A strict fact (an assumption recorded as `verified` or `stipulated`)
     /// outranks a defeasible conclusion or a claim.
@@ -567,7 +567,7 @@ pub enum ResolutionBasis {
 ///
 /// An edge records a declaration someone made, not an inference: its origin
 /// names who declared it and the sources they cited.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PriorityEdge {
     /// The rule that outranks the other.
     pub winner: Name,
@@ -575,6 +575,11 @@ pub struct PriorityEdge {
     pub loser: Name,
     /// Where the declaration comes from.
     pub origin: PriorityOrigin,
+    /// Instance condition templates (`w.<p>` / `l.<q>` placeholders), in
+    /// declaration order. Empty is the unconditional name-level edge. The
+    /// name-level graph and cycle judgement never read this field; it is
+    /// evaluated only per witness pair at resolution time.
+    pub condition: Vec<Expr>,
 }
 
 impl PriorityEdge {
@@ -640,7 +645,7 @@ pub enum PriorityClause {
 }
 
 /// Why a conflict has no winner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UnresolvedReason {
     /// Both sides are facts; neither outranks the other. Two strict facts have
     /// no order between them, and two claims are both unproved.
@@ -4750,6 +4755,7 @@ fn declared_priorities(env: &Env) -> BTreeMap<(Name, Name), Vec<PriorityEdge>> {
                     declared_in: priority.declared_in,
                     sources: priority.sources,
                 },
+                condition: priority.condition,
             },
         );
     }
@@ -4758,36 +4764,38 @@ fn declared_priorities(env: &Env) -> BTreeMap<(Name, Name), Vec<PriorityEdge>> {
             continue;
         };
         for beater in &rule.exceptions {
-            if !same_package(env, rule, beater) {
+            if !same_package(env, rule, &beater.rule) {
                 continue;
             }
             insert_edge(
                 &mut declared,
                 PriorityEdge {
-                    winner: beater.clone(),
+                    winner: beater.rule.clone(),
                     loser: decl.name.clone(),
                     origin: PriorityOrigin::RuleClause {
                         rule: decl.name.clone(),
                         clause: PriorityClause::DefeatedBy,
                         sources: decl.sources.clone(),
                     },
+                    condition: beater.condition.clone(),
                 },
             );
         }
         for loser in &rule.prefers {
-            if !same_package(env, rule, loser) {
+            if !same_package(env, rule, &loser.rule) {
                 continue;
             }
             insert_edge(
                 &mut declared,
                 PriorityEdge {
                     winner: decl.name.clone(),
-                    loser: loser.clone(),
+                    loser: loser.rule.clone(),
                     origin: PriorityOrigin::RuleClause {
                         rule: decl.name.clone(),
                         clause: PriorityClause::Prefer,
                         sources: decl.sources.clone(),
                     },
+                    condition: loser.condition.clone(),
                 },
             );
         }

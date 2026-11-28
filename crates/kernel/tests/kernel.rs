@@ -510,6 +510,7 @@ fn priorities_keep_direction_namespace_and_sources() {
                     winner: name(winner),
                     loser: name(loser),
                     declared_in: name("a"),
+                    condition: vec![],
                 },
                 ty: Expr::Sort(0),
                 sources: vec![std_deduce_kernel::env::SourceRef::new("上位法", "第一条")],

@@ -1921,6 +1921,7 @@ fn a_priority_self_loop_is_reported_as_a_cycle() {
                 winner: name("x.r"),
                 loser: name("x.r"),
                 declared_in: name("x"),
+                condition: vec![],
             },
             ty: Expr::Sort(0),
             sources: vec![],

@@ -138,6 +138,7 @@ fn parser_reads_multiple_sources_for_a_priority() {
             winner,
             loser,
             sources,
+            conditions: _,
         } => {
             assert_eq!(winner, "a.r1");
             assert_eq!(loser, "a.r2");

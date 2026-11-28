@@ -511,6 +511,9 @@ pub enum DeclKind {
         winner: Name,
         loser: Name,
         declared_in: Name,
+        /// Conjunctive instance comparisons (`w.<p>` / `l.<q>`). Empty means
+        /// the edge is an unconditional name-level priority.
+        condition: Vec<Expr>,
     },
     /// A declared code hierarchy: `territory CN-HN within CN` or
     /// `jurisdiction CN-HN within CN`. The child code lies within the parent
@@ -655,6 +658,25 @@ pub enum OpenPremise {
     },
 }
 
+/// A rule this one orders against, together with its optional instance
+/// condition.
+///
+/// The condition only narrows which witness pairs the declared edge covers:
+/// it is an instance comparison over the winner-side and loser-side
+/// parameters (`w.<p>` / `l.<q>`), not a premise and not a binder, so it adds
+/// no telescope entry and no kernel proof term, the same boundary as a
+/// [`RuleDecl::guards`]. An empty `condition` is the unconditional name-level
+/// edge, byte-for-byte compatible with the existing writing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderedRule {
+    /// The ordered rule's declaration name.
+    pub rule: Name,
+    /// Conjunctive comparisons of the edge's instance condition. Every clause
+    /// must evaluate to `true` for the edge to cover one witness pair; an
+    /// empty list means the edge is unconditional.
+    pub condition: Vec<Expr>,
+}
+
 /// A defeasible rule.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleDecl {
@@ -705,11 +727,11 @@ pub struct RuleDecl {
     /// nothing.
     pub carry_occurrence: bool,
     /// Rules that defeat this one.
-    pub exceptions: Vec<Name>,
+    pub exceptions: Vec<OrderedRule>,
     /// Rules this one outranks, declared with `prefer R`. The reverse of
     /// `exceptions`, kept separately so the source of a priority is visible:
     /// `defeated_by` means "I lose to X", `prefer` means "I beat Y".
-    pub prefers: Vec<Name>,
+    pub prefers: Vec<OrderedRule>,
     /// The historical-version group this rule belongs to, written as
     /// `revision <id>`; `None` when the rule declared none.
     ///
@@ -743,6 +765,8 @@ pub struct PriorityDecl {
     /// The namespace of the declaring module.
     pub declared_in: Name,
     pub sources: Vec<SourceRef>,
+    /// Conjunctive instance comparisons; empty = unconditional name-level edge.
+    pub condition: Vec<Expr>,
 }
 
 /// How an interpretation moves between the two propositions it relates.
@@ -1119,12 +1143,14 @@ impl Env {
                     winner,
                     loser,
                     declared_in,
+                    condition,
                 } => Some(PriorityDecl {
                     name: d.name.clone(),
                     winner: winner.clone(),
                     loser: loser.clone(),
                     declared_in: declared_in.clone(),
                     sources: d.sources.clone(),
+                    condition: condition.clone(),
                 }),
                 _ => None,
             })
