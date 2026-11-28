@@ -982,7 +982,11 @@ fn an_unreducible_condition_leaves_the_conflict_undecided_with_null() {
     let record = &reason["declared"][0]["conditions"][0];
     assert_eq!(record["holds"], serde_json::Value::Null, "{certificate}");
 
-    let file = write_certificate(&temp, "condition-undecided.json", &certificate_json(&exported));
+    let file = write_certificate(
+        &temp,
+        "condition-undecided.json",
+        &certificate_json(&exported),
+    );
     let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
     assert_exit(&verified, UNRESOLVED);
 }
@@ -1060,7 +1064,11 @@ fn a_holding_reverse_condition_makes_the_loser_side_win() {
     assert_eq!(edge["winner"], "pkg.general.适用一般法", "{certificate}");
     assert_eq!(edge["loser"], "pkg.special.适用特别法", "{certificate}");
 
-    let file = write_certificate(&temp, "condition-reverse.json", &certificate_json(&exported));
+    let file = write_certificate(
+        &temp,
+        "condition-reverse.json",
+        &certificate_json(&exported),
+    );
     let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
     assert_exit(&verified, PROVED);
 }
@@ -1186,4 +1194,3 @@ fn a_date_comparison_condition_decides_and_rechecks() {
     let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
     assert_exit(&verified, PROVED);
 }
-

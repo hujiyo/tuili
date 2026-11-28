@@ -3343,7 +3343,7 @@ CI（`.github/workflows/ci.yml`，`ubuntu-latest`）跑这三条门禁，另外�
 
 ## 测试
 
-`cargo test --workspace` 共 1706 个：kernel 76、lang 249、reason 144、cert 357、cli 716、lawpack 164（含 1 个 doc test）。
+`cargo test --workspace` 共 1716 个：kernel 76、lang 249、reason 144、cert 357、cli 726、lawpack 164（含 1 个 doc test）。
 
 - `crates/kernel/tests/kernel.rs`（38）：内核黄金用例（Type-in-Type 被拒、η、delta、规则良构、作用域），
   两条宇宙规则：`forall_over_individuals_stays_in_prop`（个体上的量词仍是命题）、
@@ -3938,7 +3938,7 @@ CI（`.github/workflows/ci.yml`，`ubuntu-latest`）跑这三条门禁，另外�
   同谓词命题降级；规则已推出开放概念时启用等价解释仍 `未决`、义务仍在（`:why`/`:cert`/分支
   三处一致）；严格事实 + 已启用解释解除义务时标签 `依赖假设（解释应用 1 处；法院查明 1 条）`，
   `:review`/`:branches`/`:why` 三种“已在基线启用”的文案都点名该解释而不再说“没有相关声明”。
-- `crates/cli/tests/priority.rs`（13）：跨包冲突与优先级端到端——两个包各出一条冲突规则，
+- `crates/cli/tests/priority.rs`（23）：跨包冲突与优先级端到端——两个包各出一条冲突规则，
   第三个包用带出处的顶层 `priority` 裁决：未声明时 `:why` 退出 `1` 并打印“没有声明任何优先关系”，
   证书 `conflicts[0].resolution` 为 `unresolved/no_priority`、`open_obligations` 含
   `unresolved_conflict`，`:verify-cert` 退出 `1` 且侧条件行写“没有记录优先关系”；
@@ -3953,7 +3953,12 @@ CI（`.github/workflows/ci.yml`，`ubuntu-latest`）跑这三条门禁，另外�
   实例条件一组：同规则不同绑定的两笔金额，`when (le l.a w.a)` 成立时胜方胜出、证书边记
   `conditions` 模板/替换实例/`holds: true` 三行且 `:verify-cert` 通过；条件不成立时冲突记
   `condition_failed`、记录 `holds: false`；把记录的 `holds`、`template` 或 `instance` 任一
-  字段篡改后 `:verify-cert` 退出 `2` 并在逻辑校验行点名对应条件记录。
+  字段篡改后 `:verify-cert` 退出 `2` 并在逻辑校验行点名对应条件记录；
+  不可归约的比较使冲突记 `condition_undecided`、`holds: null`，把 `null` 改成 `true` 或
+  `false` 各退 `2`；重算为不成立却记 `condition_undecided`、或重算为无法判定却记
+  `condition_failed` 两类原因错配各退 `2`；反向条件成立时败方胜出且方向记录正确；双向条件
+  皆真仍未决；条件证书与案件 `import` 顺序无关（JSON 逐字节相同）；环内条件边不改变名字级
+  SCC 失效，环警告照常输出；日期字面量参与的比较条件重算并经 `:verify-cert` 复核。
 - `crates/cli/tests/audit.rs`（30）：`:audit` 端到端——带引文来源命中与正确哈希退出 `0`；规则带正确 `quote`
   加事实 `axiom` 无 `quote` 时仍退出 `0`（1 命中、1 无引文）；只有无引文来源时退出 `1` 并报“没有可核对的引文”，
   但仍打印覆盖声明；改一个字、哈希不符或格式非法、版本不符、无条号、多版本歧义、无对应语料、管辖不符退出 `1`；
