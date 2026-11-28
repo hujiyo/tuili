@@ -1208,6 +1208,7 @@ fn certificate(assumptions: Vec<Assumption>, nodes: Vec<Node>, root: Option<usiz
     Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Unrecorded,
+        issues: Vec::new(),
         assumptions,
         interpretations: Vec::new(),
         nodes,

@@ -21,6 +21,20 @@ fn example(name: &str) -> Library {
     lib
 }
 
+/// Stamp the queried issue onto a recorded test certificate, the same way the
+/// CLI stamps it before export. The empty recorded identity sets no session
+/// date, so the default issue date is null.
+fn stamp_issue(mut certificate: cert::Certificate, goal: &Expr) -> cert::Certificate {
+    let proposition =
+        cert::CertExpr::try_from(goal).expect("the goal encodes as a certificate expression");
+    certificate.issues = vec![cert::IssueRecord {
+        proposition,
+        as_of: cert::Explicit::none(),
+        as_of_source: cert::IssueAsOfSource::Default,
+    }];
+    certificate
+}
+
 fn load_sources(name: &str, sources: &[(&str, &str)]) -> Library {
     let mut lib = Library::new();
     for (file, src) in sources {
@@ -69,7 +83,10 @@ fn constitution_certificate_round_trips_and_checks() {
     let certificate = certificate(&lib.env, &d, &order).expect("the derivation converts");
     // The reasoner records no environment; an exported certificate needs one.
     // This test runs against the theory alone, so an empty record is right.
-    let certificate = certificate.with_environment(cert::EnvironmentIdentity::none());
+    let certificate = stamp_issue(
+        certificate.with_environment(cert::EnvironmentIdentity::none()),
+        &constitution_goal(),
+    );
     let pretty = certificate.to_json_pretty().unwrap();
     let decoded = cert::Certificate::from_json(&pretty).expect("the JSON round-trips");
     assert_eq!(decoded, certificate);
@@ -638,7 +655,10 @@ fn every_independent_witness_of_a_conclusion_is_kept() {
     assert_eq!(rules, ["规则A", "规则B"], "witnesses sort by rule name");
 
     let document = certificate(&lib.env, &d, &order).expect("the two-witness derivation converts");
-    let document = document.with_environment(cert::EnvironmentIdentity::none());
+    let document = stamp_issue(
+        document.with_environment(cert::EnvironmentIdentity::none()),
+        &goal,
+    );
     assert_eq!(document.alternatives.len(), 1);
     assert_eq!(document.alternatives[0].witnesses.len(), 2);
     let report = cert::check(&lib.env, &document).expect("both witnesses check");

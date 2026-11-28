@@ -9,8 +9,8 @@
 use std_deduce_cert::{
     check, expression_key, kernel_proof, Alternative, ApplicabilityBasis, ApplicabilityReason,
     ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate,
-    EnvironmentIdentity, EnvironmentRecord, Explicit, FactIdentity, FormatVersion, Node,
-    RuleApplicability, Source,
+    EnvironmentIdentity, EnvironmentRecord, Explicit, FactIdentity, FormatVersion, IssueAsOfSource,
+    IssueRecord, Node, RuleApplicability, Source,
 };
 use std_deduce_kernel::{name, Env};
 use std_deduce_lang::Library;
@@ -179,9 +179,10 @@ fn certificate_with(assumptions: Vec<Assumption>, node: Node) -> Certificate {
         node,
     ];
     let alternatives = witness_groups(&nodes);
-    Certificate {
+    stamp_issue(Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Recorded(EnvironmentRecord::empty()),
+        issues: Vec::new(),
         assumptions,
         interpretations: Vec::new(),
         nodes,
@@ -190,7 +191,25 @@ fn certificate_with(assumptions: Vec<Assumption>, node: Node) -> Certificate {
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
+    })
+}
+
+/// A recorded test certificate carries the stamped root issue; the empty
+/// recorded identity sets no session date, so the default issue date is null.
+fn stamp_issue(mut certificate: Certificate) -> Certificate {
+    if let EnvironmentIdentity::Recorded(_) = &certificate.environment {
+        let proposition = certificate
+            .root
+            .and_then(|id| certificate.node_proposition(id).ok())
+            .cloned()
+            .expect("the root node states a proposition");
+        certificate.issues = vec![IssueRecord {
+            proposition,
+            as_of: Explicit::none(),
+            as_of_source: IssueAsOfSource::Default,
+        }];
     }
+    certificate
 }
 
 fn legal_certificate() -> Certificate {
@@ -330,9 +349,10 @@ fn a_step_without_arithmetic_may_omit_the_computed_form() {
     };
     let nodes = vec![Node::Assumption { assumption: 0 }, node];
     let alternatives = witness_groups(&nodes);
-    let cert = Certificate {
+    let cert = stamp_issue(Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Recorded(EnvironmentRecord::empty()),
+        issues: Vec::new(),
         assumptions: vec![assumption(amount("账单", 5000))],
         interpretations: Vec::new(),
         nodes,
@@ -341,7 +361,7 @@ fn a_step_without_arithmetic_may_omit_the_computed_form() {
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
-    };
+    });
     check(&env(), &cert).expect("a step without arithmetic may omit `computed`");
     kernel_proof(&env(), &cert).expect("the kernel accepts the step");
 
@@ -350,8 +370,31 @@ fn a_step_without_arithmetic_may_omit_the_computed_form() {
     if let Node::RuleApplication { conclusion, .. } = &mut wrong.nodes[1] {
         *conclusion = amount("合计", 4000);
     }
+    // Keep the stamped issue aligned with the mutated root so the conclusion
+    // mismatch itself is what the node layer reports.
+    if let Some(issue) = wrong.issues.first_mut() {
+        issue.proposition = amount("合计", 4000);
+    }
     let error = check(&env(), &wrong).expect_err("a wrong conclusion is still refused");
     assert_eq!(error.node, Some(1), "{error}");
+}
+
+#[test]
+fn a_stale_issue_proposition_is_rejected_by_the_consistency_check() {
+    let cert = legal_certificate();
+    let mut wrong = cert.clone();
+    if let Node::RuleApplication { conclusion, .. } = &mut wrong.nodes[2] {
+        *conclusion = amount("合计", 4000);
+    }
+    // Deliberately leave `issues[0].proposition` at the original root: the
+    // issue/root consistency check must catch this itself, rather than being
+    // masked by the node-layer conclusion check.
+    let error = check(&env(), &wrong)
+        .expect_err("a root that no longer matches its stamped issue is rejected");
+    assert!(
+        error.message.contains("争点命题与证书根命题不一致"),
+        "the issue/root mismatch must be reported by the consistency check: {error}"
+    );
 }
 
 #[test]
@@ -364,7 +407,7 @@ fn a_num_literal_serializes_as_an_exact_integer() {
     let amount_argument = &conclusion["arg"];
     assert_eq!(amount_argument["kind"], "num", "{amount_argument}");
     assert_eq!(amount_argument["value"], 5000, "{amount_argument}");
-    assert_eq!(parsed["format_version"], 13);
+    assert_eq!(parsed["format_version"], 14);
     let round_trip = Certificate::from_json(&json).expect("an exported certificate parses back");
     assert_eq!(round_trip, cert);
 }
@@ -484,9 +527,10 @@ fn a_computed_form_without_arithmetic_is_rejected() {
     };
     let nodes = vec![Node::Assumption { assumption: 0 }, node];
     let alternatives = witness_groups(&nodes);
-    let cert = Certificate {
+    let cert = stamp_issue(Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::Recorded(EnvironmentRecord::empty()),
+        issues: Vec::new(),
         assumptions: vec![assumption(amount("账单", 5000))],
         interpretations: Vec::new(),
         nodes,
@@ -495,7 +539,7 @@ fn a_computed_form_without_arithmetic_is_rejected() {
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Default::default(),
-    };
+    });
     let error = check(&env(), &cert).expect_err("the invented computation must be refused");
     assert_eq!(error.node, Some(1), "{error}");
     assert!(

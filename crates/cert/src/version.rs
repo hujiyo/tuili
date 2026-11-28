@@ -63,12 +63,20 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// bindings, so a tampered day, step or operation is a logical failure instead
 /// of a number to be trusted.
 ///
+/// Version 14 records the reference date of every queried issue: the top-level
+/// `issues` array names each queried proposition with the fallback date that
+/// issue was judged under and where that date came from (`explicit` when stated
+/// for the issue, `default` when inherited from the session `:asof`, explicit
+/// null when neither was set). The checker recomputes each applicability
+/// record's fallback date from its issue record, never from the record's own
+/// self-reported session date.
+///
 /// Older certificates are
 /// refused rather than read with guessed evidence: a proof that silently drops
 /// an applicability judgement, an interpretation step, a universal
 /// elimination step, an independent argument, the arithmetic step, a guard
 /// judgement, a date literal or the branch/witness choice cannot be checked.
-pub const FORMAT_VERSION: u32 = 13;
+pub const FORMAT_VERSION: u32 = 14;
 
 /// A certificate format version.
 ///

@@ -157,6 +157,19 @@ fn generated_certificate_with_jurisdiction(theory: &Path, goal: &str) -> Certifi
     certificate(&output)
 }
 
+/// Re-stamp the issue proposition from the current root after forging a root
+/// conclusion, so the node-level defect under test is what verification reports.
+fn restamp_issue(certificate: &mut Certificate) {
+    if let Some(proposition) = certificate
+        .root
+        .and_then(|id| certificate.node_proposition(id).ok().cloned())
+    {
+        if let Some(issue) = certificate.issues.first_mut() {
+            issue.proposition = proposition;
+        }
+    }
+}
+
 fn axiom_instance_node(certificate: &Certificate) -> &Node {
     certificate
         .nodes
@@ -227,7 +240,7 @@ fn a_two_binder_universal_instantiates_both_values_without_leaking_variables() {
     );
 
     let certificate = generated_certificate(&theory.path, "关系 甲 乙");
-    assert_eq!(certificate.format_version.get(), 13);
+    assert_eq!(certificate.format_version.get(), 14);
     let instance = axiom_instance_node(&certificate);
     let Node::AxiomInstance {
         axiom,
@@ -326,6 +339,7 @@ fn a_forged_binding_or_conclusion_is_rejected() {
             };
         }
     }
+    restamp_issue(&mut changed_conclusion);
     assert_verify_rejects(&theory.path, &changed_conclusion, "按绑定得到的结论是");
 
     let mut open_value = base.clone();
@@ -439,6 +453,7 @@ fn a_non_universal_declaration_cannot_be_claimed_as_an_instance() {
             }];
         }
     }
+    restamp_issue(&mut forged);
     assert_verify_rejects(&theory.path, &forged, "不是带命名绑定变量的全称命题");
 }
 

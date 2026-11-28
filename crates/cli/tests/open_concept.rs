@@ -360,6 +360,19 @@ fn certificate_json(output: &Output) -> Certificate {
         .unwrap_or_else(|error| panic!("invalid certificate JSON: {error}\n{text}"))
 }
 
+/// Re-stamp the issue proposition from the current root after rerooting a
+/// forged certificate, so the obligation check under test is what reports.
+fn restamp_issue(certificate: &mut Certificate) {
+    if let Some(proposition) = certificate
+        .root
+        .and_then(|id| certificate.node_proposition(id).ok().cloned())
+    {
+        if let Some(issue) = certificate.issues.first_mut() {
+            issue.proposition = proposition;
+        }
+    }
+}
+
 /// The certificate part of a `:cert` run, byte for byte.
 fn certificate_text(output: &Output) -> String {
     let text = stdout(output);
@@ -1020,6 +1033,7 @@ fn an_interpretation_that_licenses_an_open_concept_releases_the_obligation() {
     }];
     forged.interpretations.clear();
     forged.root = Some(0);
+    restamp_issue(&mut forged);
     forged.alternatives.clear();
     forged.conflicts.clear();
     forged.open_obligations.clear();

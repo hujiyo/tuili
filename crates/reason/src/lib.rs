@@ -155,7 +155,7 @@
 //! the instance's anchor (the premise facts' occurrence records, inherited
 //! occurrences, the session fallback values and the declared code hierarchy).
 //! The reasoner only supplies those records; the CLI only renders the recorded
-//! verdict. Certificate v13 records the verdict,
+//! verdict. Certificate v14 records the verdict,
 //! basis, declared scope and reason on every rule application and gap
 //! candidate, and `:verify-cert` recomputes them independently.
 //!
@@ -1667,6 +1667,11 @@ pub struct Reasoner<'a> {
     /// The session's legal as-of date, if one was set. It is a reference date
     /// of the applicability judgement, never copied onto a fact.
     as_of: Option<String>,
+    /// The reference date stated for the queried issue, if the query gave one.
+    /// It overrides the session's [`Reasoner::as_of`] as the applicability
+    /// fallback for this query; an event time recorded on a premise still
+    /// wins over both.
+    issue_as_of: Option<String>,
     /// The session's jurisdiction code, if one was set. It is compared with a
     /// rule's recorded `jurisdiction`; it never filters a rule by itself.
     jurisdiction: Option<String>,
@@ -1719,6 +1724,7 @@ impl<'a> Reasoner<'a> {
             declarations,
             enabled: BTreeSet::new(),
             as_of: None,
+            issue_as_of: None,
             jurisdiction: None,
             occurrence_index: RefCell::new(None),
             occurrences: RefCell::new(Rc::new(OccurrenceMap::new())),
@@ -1745,6 +1751,16 @@ impl<'a> Reasoner<'a> {
     pub fn set_session_scope(&mut self, as_of: Option<&str>, jurisdiction: Option<&str>) {
         self.as_of = as_of.map(ToOwned::to_owned);
         self.jurisdiction = jurisdiction.map(ToOwned::to_owned);
+    }
+
+    /// Anchor this query's issue-level reference date.
+    ///
+    /// A date stated for the queried issue wins over the session's `:asof` as
+    /// the fallback for an instance whose premise facts record no event time.
+    /// It never replaces a recorded `occurred_at`. Passing `None` leaves the
+    /// session scope's fallback in force.
+    pub fn set_issue_as_of(&mut self, as_of: Option<&str>) {
+        self.issue_as_of = as_of.map(ToOwned::to_owned);
     }
 
     /// The assumption occurrence records, indexed by structural key.
@@ -1793,7 +1809,7 @@ impl<'a> Reasoner<'a> {
     ) -> InstanceAnchor {
         let index = self.occurrence_index();
         let mut anchor = InstanceAnchor {
-            as_of: self.as_of.clone(),
+            as_of: self.issue_as_of.clone().or_else(|| self.as_of.clone()),
             jurisdiction: self.jurisdiction.clone(),
             hierarchy: self.hierarchy.clone(),
             ..InstanceAnchor::default()
@@ -3967,7 +3983,7 @@ impl<'a> Reasoner<'a> {
 
     /// Every declared rule's burden/standard, keyed by rule name.
     ///
-    /// Certificate v13 does not record these declarations (adding them would
+    /// Certificate v14 does not record these declarations (adding them would
     /// change the format), so `:explain` supplies this map when it narrates a
     /// certificate gap. The values come from the environment declaration, the
     /// same one the derivation used.
@@ -7110,6 +7126,10 @@ pub fn certificate(
         // files; the CLI stamps the real identity before exporting. The marker
         // cannot be serialized, so this certificate can never reach disk.
         environment: std_deduce_cert::EnvironmentIdentity::Unrecorded,
+        // The reasoner does not know which issue the query asked for; the CLI
+        // stamps the issue record (proposition, fallback date and provenance)
+        // before exporting, the same way it stamps the environment identity.
+        issues: Vec::new(),
         assumptions,
         interpretations,
         nodes,

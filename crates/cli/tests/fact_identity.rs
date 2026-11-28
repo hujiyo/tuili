@@ -89,6 +89,19 @@ fn certificate_json(output: &Output) -> Certificate {
         .unwrap_or_else(|error| panic!("invalid certificate JSON:\n{error}\nstdout:\n{text}"))
 }
 
+/// Re-stamp the issue proposition from the current root after rerooting a
+/// forged certificate, so the node-level defect under test is reported.
+fn restamp_issue(certificate: &mut Certificate) {
+    if let Some(proposition) = certificate
+        .root
+        .and_then(|id| certificate.node_proposition(id).ok().cloned())
+    {
+        if let Some(issue) = certificate.issues.first_mut() {
+            issue.proposition = proposition;
+        }
+    }
+}
+
 fn verify_cert(theory: &TempFile, tag: &str, certificate: &Certificate) -> Output {
     let json = certificate.to_json_pretty().unwrap();
     let file = TempFile::new(tag, "json", &json);
@@ -365,7 +378,7 @@ axiom 违法事实 : 违法 张三
     let generated = check(session(&theory, &[":cert 违法 张三"]), PROVED, &[]);
     let certificate = certificate_json(&generated);
     let json = certificate.to_json_pretty().unwrap();
-    let old = json.replacen("\"format_version\": 13", "\"format_version\": 4", 1);
+    let old = json.replacen("\"format_version\": 14", "\"format_version\": 4", 1);
     assert_ne!(old, json, "the generated certificate must be version 6");
     let file = TempFile::new("version-4", "json", &old);
 
@@ -375,7 +388,7 @@ axiom 违法事实 : 违法 张三
         ERROR,
         &["环境校验：未运行（证书 JSON 无效）", "逻辑校验：未运行"],
     );
-    check_stderr(checked, ERROR, &["不是有效的证书 JSON", "supports 13"]);
+    check_stderr(checked, ERROR, &["不是有效的证书 JSON", "supports 14"]);
 }
 
 /// Changing a claim's recorded identity to a strict one is caught by the
@@ -655,6 +668,7 @@ fn deleting_the_conflict_and_rerooting_at_a_defeated_rule_is_rejected() {
     });
     certificate.conflicts.clear();
     certificate.root = Some(root);
+    restamp_issue(&mut certificate);
 
     let verified = verify_cert(&theory, "rule-conflict-completeness", &certificate);
     let out = stdout(&verified);

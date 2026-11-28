@@ -286,9 +286,9 @@ use crate::environment::EnvironmentIdentity;
 use crate::expr::CertExpr;
 use crate::key::expression_key;
 use crate::model::{
-    Certificate, Conflict, Explicit, FactIdentity, GuardRecord, InterpretationDirection, Node,
-    NodeId, ObligationKind, OpenObligation, PremiseChoice, PriorityClause, PriorityEdge,
-    PriorityOrigin, Provenance, Resolution, ResolutionBasis, Side, UnresolvedReason,
+    Certificate, Conflict, Explicit, FactIdentity, GuardRecord, InterpretationDirection,
+    IssueAsOfSource, Node, NodeId, ObligationKind, OpenObligation, PremiseChoice, PriorityClause,
+    PriorityEdge, PriorityOrigin, Provenance, Resolution, ResolutionBasis, Side, UnresolvedReason,
     MAX_CERT_WITNESSES_PER_CONCLUSION,
 };
 use crate::source::Source;
@@ -439,6 +439,7 @@ fn check_with(
     // application's reference dates with these entries, so a forged occurrence
     // is caught before the verdict is recomputed.
     validate_assumption_occurrences(env, cert, &facts)?;
+    validate_issues(env, cert)?;
     // The applicability anchor is rebuilt exactly as the reasoner builds it:
     // by each referenced premise proposition's key, looked up in the
     // environment's registered occurrences. A premise proved by a derived
@@ -2376,7 +2377,7 @@ fn declared_session(
 ) -> (Option<String>, Option<String>) {
     match &cert.environment {
         EnvironmentIdentity::Recorded(record) => (
-            record.as_of.as_deref().map(ToOwned::to_owned),
+            issue_anchor_as_of(cert),
             record.jurisdiction.as_deref().map(ToOwned::to_owned),
         ),
         EnvironmentIdentity::Unrecorded => (
@@ -2384,6 +2385,90 @@ fn declared_session(
             recorded.basis.session.jurisdiction.as_ref().cloned(),
         ),
     }
+}
+
+/// The fallback date the applicability anchor rebuilds from.
+///
+/// For an exported certificate the fallback date is the issue record's own
+/// value, not the applicability record's self-reported session date. A
+/// `default`-source record was already checked to equal the session identity's
+/// `as_of`; an `explicit` record carries its own date. A recorded certificate
+/// without an issue record is rejected by [`validate_issues`], so an empty
+/// list here never trusts the certificate's self-reported session date: it
+/// reports no fallback date instead. Only the reasoner's in-memory
+/// (`Unrecorded`) stage reaches the anchor through the applicability record.
+fn issue_anchor_as_of(cert: &Certificate) -> Option<String> {
+    cert.issues
+        .first()
+        .and_then(|issue| issue.as_of.as_ref().cloned())
+}
+
+/// Validate every recorded issue and its reference date.
+///
+/// The reference time is an assertion of the certificate: each issue must name
+/// a proposition, carry a real `YYYY-MM-DD` date or an explicit null, and mark
+/// where the date came from. An `explicit` issue must state a date; a `default`
+/// issue inherits the session identity's `as_of`, so its value must match it
+/// field for field. The issue proposition must be the root the certificate
+/// proves. A stamped (`Recorded`) certificate always carries at least one issue
+/// record; an empty list is rejected rather than read as "no issue". Only the
+/// reasoner's in-memory (`Unrecorded`) stage, before the CLI stamps the queried
+/// issue, skips this validation.
+fn validate_issues(env: &Env, cert: &Certificate) -> Result<(), CheckError> {
+    let EnvironmentIdentity::Recorded(record) = &cert.environment else {
+        return Ok(());
+    };
+    if cert.issues.is_empty() {
+        return Err(CheckError {
+            node: None,
+            message: "已盖章证书必须记录争点的引用时间：顶层 issues 为空".to_owned(),
+        });
+    }
+    let root_proposition = cert
+        .root
+        .and_then(|id| cert.node_proposition(id).ok())
+        .cloned();
+    for (index, issue) in cert.issues.iter().enumerate() {
+        let fail = |message: String| CheckError {
+            node: None,
+            message: format!("第 {} 个争点：{message}", index + 1),
+        };
+        let proposition = Expr::from(&issue.proposition);
+        kernel_check::check(env, &Ctx::new(), &proposition, &Expr::Sort(0))
+            .map_err(|error| fail(format!("不是命题：{error}")))?;
+        if let Some(date) = issue.as_of.as_ref() {
+            std_deduce_kernel::meta::validate_date("争点 as_of", date).map_err(fail)?;
+        }
+        match issue.as_of_source {
+            IssueAsOfSource::Explicit => {
+                if issue.as_of.is_none() {
+                    return Err(fail(
+                        "标注为显式指定引用时间，但日期为空：显式争点必须给出 YYYY-MM-DD 基准日"
+                            .to_owned(),
+                    ));
+                }
+            }
+            IssueAsOfSource::Default => {
+                let issue_date = issue.as_of.as_ref().map(String::as_str);
+                let session_date = record.as_of.as_deref();
+                if issue_date != session_date {
+                    return Err(fail(format!(
+                        "争点引用时间继承会话默认值，但与环境记录的 as_of 不一致：争点为 `{}`，会话为 `{}`",
+                        issue_date.unwrap_or("null"),
+                        session_date.unwrap_or("null")
+                    )));
+                }
+            }
+        }
+        if let Some(root) = &root_proposition {
+            let root_expr = Expr::from(root);
+            let issue_expr = Expr::from(&issue.proposition);
+            if expression_key(&root_expr) != expression_key(&issue_expr) {
+                return Err(fail("争点命题与证书根命题不一致".to_owned()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Append the registered occurrence records of one proposition to the anchor,

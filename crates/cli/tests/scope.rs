@@ -1302,7 +1302,9 @@ rule 跨期规则 :
         "{gap_out}"
     );
     assert!(
-        gap_out.contains("提示：需要为该争点显式指定引用时间（尚未实现）"),
+        gap_out.contains(
+            "提示：需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
+        ),
         "{gap_out}"
     );
 
@@ -1385,7 +1387,9 @@ rule 河南规则 :
         "{gap_out}"
     );
     assert!(
-        gap_out.contains("提示：需要为该争点显式指定引用时间（尚未实现）"),
+        gap_out.contains(
+            "提示：需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
+        ),
         "{gap_out}"
     );
 }
@@ -1664,7 +1668,7 @@ rule 规则 :
     let out = stdout(&output);
     let json = &out[out.find('{').expect("the certificate JSON starts")..];
     let value: serde_json::Value = serde_json::from_str(json).expect("the certificate is JSON");
-    assert_eq!(value["format_version"], 13);
+    assert_eq!(value["format_version"], 14);
     let record = &value["nodes"][1]["applicability"];
     assert_eq!(record["verdict"], "applicable");
     assert_eq!(

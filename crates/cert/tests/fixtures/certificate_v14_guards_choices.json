@@ -1,5 +1,5 @@
 {
-  "format_version": 13,
+  "format_version": 14,
   "environment": {
     "profile": "cn.default",
     "packs": [
@@ -20,6 +20,37 @@
     "as_of": null,
     "jurisdiction": null
   },
+  "issues": [
+    {
+      "proposition": {
+        "kind": "app",
+        "func": {
+          "kind": "app",
+          "func": {
+            "kind": "app",
+            "func": {
+              "kind": "const",
+              "name": "有情"
+            },
+            "arg": {
+              "kind": "const",
+              "name": "甲"
+            }
+          },
+          "arg": {
+            "kind": "const",
+            "name": "乙"
+          }
+        },
+        "arg": {
+          "kind": "num",
+          "value": 5000
+        }
+      },
+      "as_of": null,
+      "as_of_source": "default"
+    }
+  ],
   "assumptions": [
     {
       "proposition": {

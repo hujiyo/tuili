@@ -126,12 +126,47 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Explicit<T> {
     }
 }
 
+/// Where an issue's reference date came from.
+///
+/// The certificate records the provenance next to the date itself, so a reader
+/// can tell a date stated for the issue apart from one inherited from the
+/// session default. A missing provenance is not read as "explicit".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueAsOfSource {
+    /// The date was stated for this issue on the query.
+    Explicit,
+    /// No date was stated for this issue; the recorded value is the session
+    /// default (`:asof`), or explicit null when the session set none.
+    Default,
+}
+
+/// One queried issue and the reference date it was judged under.
+///
+/// A certificate is per-query, so the list holds the single root goal. The
+/// `as_of` value is the fallback date the applicability judgement used for
+/// this issue: a date stated for the issue, otherwise the session `:asof`,
+/// otherwise explicit null. `as_of_source` says which of those produced it.
+/// The checker recomputes every applicability record's fallback date from this
+/// record, not from the record's own self-reported session date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssueRecord {
+    /// The proposition this issue asks for.
+    pub proposition: CertExpr,
+    /// The reference date the issue was judged under, explicit string or null.
+    pub as_of: Explicit<String>,
+    /// Whether `as_of` was stated for the issue or inherited from the session
+    /// default.
+    pub as_of_source: IssueAsOfSource,
+}
+
 /// A proof certificate.
 ///
 /// The JSON object has exactly the fields below, in this order:
-/// `format_version`, `environment`, `assumptions`, `interpretations`, `nodes`,
-/// `root`, `alternatives`, `conflicts`, `open_obligations`, `metadata`. Unknown
-/// fields are rejected.
+/// `format_version`, `environment`, `issues`, `assumptions`, `interpretations`,
+/// `nodes`, `root`, `alternatives`, `conflicts`, `open_obligations`,
+/// `metadata`. Unknown fields are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Certificate {
@@ -140,6 +175,12 @@ pub struct Certificate {
     /// The environment identity the certificate was produced in. Mandatory:
     /// a certificate cannot be exported without one.
     pub environment: EnvironmentIdentity,
+    /// The queried issues this certificate records, each with the reference
+    /// date it was judged under and that date's provenance. An exported
+    /// certificate carries the single root goal; the reasoner leaves the list
+    /// empty until the CLI stamps the issue it queried.
+    #[serde(default)]
+    pub issues: Vec<IssueRecord>,
     /// Assumptions used by the derivation, including their provenance and
     /// label. [`Node::Assumption`] refers to entries here by index.
     #[serde(default)]
@@ -208,6 +249,28 @@ impl Certificate {
     /// this before exporting so an unrecorded certificate can never reach disk.
     pub fn with_environment(mut self, environment: EnvironmentIdentity) -> Self {
         self.environment = environment;
+        self
+    }
+
+    /// Stamp the queried issue and the reference date it was judged under.
+    ///
+    /// The CLI calls this after building the reasoner's certificate, the same
+    /// way it stamps the environment identity. `as_of` is the effective
+    /// fallback date: the date stated for the issue, otherwise the session
+    /// default, otherwise explicit null. `explicit` records that the date came
+    /// from the issue itself; `default` records that it was inherited from the
+    /// session `:asof` (or null when the session set none).
+    pub fn with_issue(
+        mut self,
+        proposition: CertExpr,
+        as_of: Explicit<String>,
+        as_of_source: IssueAsOfSource,
+    ) -> Self {
+        self.issues = vec![IssueRecord {
+            proposition,
+            as_of,
+            as_of_source,
+        }];
         self
     }
 

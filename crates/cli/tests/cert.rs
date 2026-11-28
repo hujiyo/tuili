@@ -13,8 +13,8 @@ use std::process::Output;
 use std_deduce_cert::{
     check, Alternative, ApplicabilityBasis, ApplicabilityReason, ApplicabilityReasonKind,
     ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate, EnvironmentIdentity,
-    Explicit, FactIdentity, FormatVersion, Metadata, Node, ObligationKind, RuleApplicability,
-    Source,
+    Explicit, FactIdentity, FormatVersion, IssueAsOfSource, IssueRecord, Metadata, Node,
+    ObligationKind, RuleApplicability, Source,
 };
 use std_deduce_kernel::Expr;
 use std_deduce_lang::Library;
@@ -131,6 +131,19 @@ fn verify_cert_file_with_goal(
 }
 
 /// The index and mutable node of the first application of `rule`.
+/// Re-stamp the issue proposition from the current root after forging a root
+/// conclusion, so the node-level defect under test is what verification reports.
+fn restamp_issue(certificate: &mut Certificate) {
+    if let Some(proposition) = certificate
+        .root
+        .and_then(|id| certificate.node_proposition(id).ok().cloned())
+    {
+        if let Some(issue) = certificate.issues.first_mut() {
+            issue.proposition = proposition;
+        }
+    }
+}
+
 fn rule_node_mut<'a>(certificate: &'a mut Certificate, rule: &str) -> (usize, &'a mut Node) {
     certificate
         .nodes
@@ -322,6 +335,7 @@ fn tampered_conclusion_or_binding_is_rejected() {
         [Expr::constant("张三"), Expr::constant("甲宅")],
     );
     *conclusion = CertExpr::try_from(&wrong).unwrap();
+    restamp_issue(&mut bad_conclusion);
     let checked = verify_cert_file("constitution-39.std", "bad-conclusion", &bad_conclusion);
     assert_exit(&checked, ERROR);
     let out = stdout(&checked);
@@ -367,6 +381,11 @@ fn tampered_conclusion_or_binding_is_rejected() {
     let kernel_failure = Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::none(),
+        issues: vec![IssueRecord {
+            proposition: truth.clone(),
+            as_of: Explicit::none(),
+            as_of_source: IssueAsOfSource::Default,
+        }],
         assumptions: vec![Assumption {
             proposition: truth.clone(),
             identity: FactIdentity::UserAsserted,
@@ -477,7 +496,7 @@ fn verify_cert_escapes_a_read_failure_path_onto_one_line() {
 #[test]
 fn verify_cert_requires_a_loaded_environment() {
     let certificate = Certificate::from_json(
-        r#"{"format_version": 13, "environment": {"profile": null, "packs": [],
+        r#"{"format_version": 14, "environment": {"profile": null, "packs": [],
             "corpora": [], "as_of": null, "jurisdiction": null},
             "interpretations": [], "nodes": [], "root": null, "alternatives": []}"#,
     )
@@ -495,6 +514,39 @@ fn verify_cert_requires_a_loaded_environment() {
     assert!(out.contains("需人判断：未评估"), "{out}");
     let err = stderr(&checked);
     assert!(err.contains("尚未加载理论"), "{err}");
+}
+
+/// A stamped (`Recorded`) certificate must carry its issue record: deleting the
+/// top-level `issues` table is a logical-check failure (exit 2), not a silently
+/// accepted certificate with no reference date.
+#[test]
+fn a_recorded_certificate_without_an_issues_table_is_rejected() {
+    let generated = session(
+        "刑法第二十条-基本.std",
+        &[":cert 不负刑事责任 乙行为".to_owned()],
+    );
+    assert_exit(&generated, PROVED);
+    let certificate = certificate_json(&generated);
+    let mut value = serde_json::to_value(&certificate).expect("the certificate serializes");
+    value.as_object_mut().unwrap().remove("issues");
+    let file = TempFile::json(
+        "no-issues",
+        &serde_json::to_string_pretty(&value).expect("the edited certificate serializes"),
+    );
+
+    let checked = run(vec![
+        format!(":load {}", example("刑法第二十条-基本.std").display()),
+        format!(":verify-cert {}", file.path.display()),
+    ]);
+    assert_exit(&checked, ERROR);
+    let out = stdout(&checked);
+    assert!(out.contains("逻辑校验：失败"), "{out}");
+    let err = stderr(&checked);
+    assert!(
+        err.contains("已盖章证书必须记录争点的引用时间")
+            || out.contains("已盖章证书必须记录争点的引用时间"),
+        "{out}\n{err}"
+    );
 }
 
 #[test]
@@ -552,6 +604,7 @@ fn changing_a_rule_conclusion_is_rejected() {
     };
     let wrong = Expr::apps(Expr::constant("正当防卫"), [Expr::constant("乙行为")]);
     *conclusion = CertExpr::try_from(&wrong).unwrap();
+    restamp_issue(&mut certificate);
 
     let checked = verify_cert_file("刑法第二十条-基本.std", "wrong-conclusion", &certificate);
     assert_exit(&checked, ERROR);
@@ -641,6 +694,7 @@ fn swapped_root_stays_valid_but_fails_the_goal_binding() {
     ));
     assert!(matches!(certificate.nodes[0], Node::Assumption { .. }));
     certificate.root = Some(0);
+    restamp_issue(&mut certificate);
 
     // The certificate is still legal by itself: its root is an assumption.
     let checked = verify_cert_file("刑法第二十条-基本.std", "swapped-root", &certificate);

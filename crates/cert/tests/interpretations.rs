@@ -10,8 +10,8 @@ use std_deduce_cert::{
     check, kernel_proof, Alternative, ApplicabilityBasis, ApplicabilityReason,
     ApplicabilityReasonKind, ApplicabilityVerdict, Assumption, Binding, CertExpr, Certificate,
     Conflict, EnvironmentIdentity, Explicit, FactIdentity, FormatVersion, Interpretation,
-    InterpretationDirection, Metadata, Node, ObligationKind, OpenObligation, Provenance,
-    Resolution, RuleApplicability, Source, UnresolvedReason,
+    InterpretationDirection, IssueAsOfSource, IssueRecord, Metadata, Node, ObligationKind,
+    OpenObligation, Provenance, Resolution, RuleApplicability, Source, UnresolvedReason,
 };
 use std_deduce_kernel::env::DeclKind;
 use std_deduce_kernel::{name, Expr};
@@ -116,9 +116,10 @@ fn unscoped_applicability() -> Box<RuleApplicability> {
 }
 
 fn certificate(lib: &Library) -> Certificate {
-    Certificate {
+    stamp_issue(Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::none(),
+        issues: Vec::new(),
         assumptions: vec![fact_assumption(lib, "事实P")],
         interpretations: vec![interpretation(lib, "i1")],
         nodes: vec![
@@ -134,12 +135,48 @@ fn certificate(lib: &Library) -> Certificate {
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),
+    })
+}
+
+/// A recorded test certificate carries the stamped root issue; the empty
+/// recorded identity sets no session date, so the default issue date is null.
+fn stamp_issue(mut certificate: Certificate) -> Certificate {
+    if let EnvironmentIdentity::Recorded(_) = &certificate.environment {
+        let proposition = certificate
+            .root
+            .and_then(|id| certificate.node_proposition(id).ok())
+            .cloned()
+            .expect("the root node states a proposition");
+        certificate.issues = vec![IssueRecord {
+            proposition,
+            as_of: Explicit::none(),
+            as_of_source: IssueAsOfSource::Default,
+        }];
     }
+    certificate
+}
+
+/// Re-stamp the recorded issue proposition from the current root. Forged
+/// certificates in these tests mutate the root node or its index after the
+/// initial stamp; keeping the issue aligned with the root lets the node layer
+/// report the specific defect under test.
+fn restamp_issue(mut certificate: Certificate) -> Certificate {
+    if let Some(proposition) = certificate
+        .root
+        .and_then(|id| certificate.node_proposition(id).ok())
+        .cloned()
+    {
+        if let Some(issue) = certificate.issues.first_mut() {
+            issue.proposition = proposition;
+        }
+    }
+    certificate
 }
 
 fn reject(cert: &Certificate) -> String {
     let lib = load();
-    check(&lib.env, cert)
+    let cert = restamp_issue(cert.clone());
+    check(&lib.env, &cert)
         .expect_err("the certificate must be rejected")
         .to_string()
 }
@@ -268,6 +305,7 @@ fn the_conclusion_must_be_the_declarations_to() {
         premise: 0,
         conclusion: cert_expr("P"),
     };
+    let cert = restamp_issue(cert);
     let error = check(&lib.env, &cert)
         .expect_err("a wrong conclusion is rejected")
         .to_string();
@@ -352,6 +390,7 @@ fn conflict_certificate(lib: &Library) -> Certificate {
     // Keep the root out of the conflict so the check exercises the conflict
     // record rather than failing the root.
     cert.root = Some(0);
+    let mut cert = restamp_issue(cert);
     cert.open_obligations.push(OpenObligation {
         id: "conflict-0".to_owned(),
         kind: ObligationKind::UnresolvedConflict,
@@ -496,9 +535,10 @@ fn atom_expr(predicate: &str, object: &str) -> CertExpr {
 
 /// The proof that states `重大 甲` through the interpretation application.
 fn open_interpretation_certificate(lib: &Library) -> Certificate {
-    Certificate {
+    stamp_issue(Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::none(),
+        issues: Vec::new(),
         assumptions: vec![fact_assumption(lib, "损害事实")],
         interpretations: vec![interpretation(lib, "重大解释")],
         nodes: vec![
@@ -514,7 +554,7 @@ fn open_interpretation_certificate(lib: &Library) -> Certificate {
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),
-    }
+    })
 }
 
 /// Enabling a sourced interpretation and deriving the open concept through its
@@ -636,9 +676,10 @@ fn load_open_rule() -> Library {
 /// unreachable interpretation application for the same open conclusion.
 fn rule_root_certificate(lib: &Library) -> Certificate {
     let rule = lib.env.get(&name("重大推定")).expect("the rule exists");
-    Certificate {
+    stamp_issue(Certificate {
         format_version: FormatVersion::CURRENT,
         environment: EnvironmentIdentity::none(),
+        issues: Vec::new(),
         assumptions: vec![fact_assumption(lib, "损害事实")],
         interpretations: vec![interpretation(lib, "重大解释")],
         nodes: vec![
@@ -679,7 +720,7 @@ fn rule_root_certificate(lib: &Library) -> Certificate {
         conflicts: Vec::new(),
         open_obligations: Vec::new(),
         metadata: Metadata::default(),
-    }
+    })
 }
 
 fn rule_obligation(nodes: Vec<usize>) -> OpenObligation {
