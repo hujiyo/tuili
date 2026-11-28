@@ -488,3 +488,49 @@ fn a_module_priority_requires_qualified_names() {
         assert!(err.contains("priority"), "for {src:?}, got: {err}");
     }
 }
+
+#[test]
+fn a_module_priority_condition_loads_with_its_side_placeholders() {
+    let src = format!(
+        "{MODULE_A}priority a.r1 over a.r2 when (le w.x l.x)\n  source text \"上位法\" locator \"第一条\"\n"
+    );
+    let lib = load(&src).expect("the conditional priority must load");
+    let priority = &lib.env.priorities()[0];
+    assert_eq!(priority.condition.len(), 1, "{priority:?}");
+}
+
+#[test]
+fn a_condition_rejects_the_winner_loser_prefixes() {
+    let src = format!(
+        "{MODULE_A}priority a.r1 over a.r2 when (le winner.x l.x)\n  source text \"上位法\" locator \"第一条\"\n"
+    );
+    let err = load_error(&src);
+    assert!(err.contains("侧别限定词必须写 `w.` / `l.`"), "{err}");
+}
+
+#[test]
+fn a_condition_bare_parameter_name_is_refused() {
+    let src = format!(
+        "{MODULE_A}priority a.r1 over a.r2 when (le x l.x)\n  source text \"上位法\" locator \"第一条\"\n"
+    );
+    let err = load_error(&src);
+    assert!(err.contains("未绑定的自由变量"), "{err}");
+}
+
+#[test]
+fn a_condition_placeholder_must_name_a_parameter_on_its_own_side() {
+    let src = format!(
+        "{MODULE_A}priority a.r1 over a.r2 when (le w.y l.x)\n  source text \"上位法\" locator \"第一条\"\n"
+    );
+    let err = load_error(&src);
+    assert!(err.contains("胜方参数 `y` 不存在"), "{err}");
+}
+
+#[test]
+fn a_condition_head_must_be_a_comparison() {
+    let src = format!(
+        "{MODULE_A}priority a.r1 over a.r2 when (add w.x l.x)\n  source text \"上位法\" locator \"第一条\"\n"
+    );
+    let err = load_error(&src);
+    assert!(err.contains("必须以比较 `less` / `le` 打头"), "{err}");
+}

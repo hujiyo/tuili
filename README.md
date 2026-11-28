@@ -3343,7 +3343,7 @@ CI（`.github/workflows/ci.yml`，`ubuntu-latest`）跑这三条门禁，另外�
 
 ## 测试
 
-`cargo test --workspace` 共 1701 个：kernel 76、lang 244、reason 144、cert 357、cli 716、lawpack 164（含 1 个 doc test）。
+`cargo test --workspace` 共 1706 个：kernel 76、lang 249、reason 144、cert 357、cli 716、lawpack 164（含 1 个 doc test）。
 
 - `crates/kernel/tests/kernel.rs`（38）：内核黄金用例（Type-in-Type 被拒、η、delta、规则良构、作用域），
   两条宇宙规则：`forall_over_individuals_stays_in_prop`（个体上的量词仍是命题）、
@@ -3435,12 +3435,14 @@ CI（`.github/workflows/ci.yml`，`ubuntu-latest`）跑这三条门禁，另外�
   缺 direction、缺 source、头行混写 direction/source、未加括号的箭头、概念到概念/非命题一侧、
   来源 `text`/`locator`/`version` 为空或空白、未知方向、重复 direction、重复 id 都拒绝且错误指出
   解释 id；缺 from/to 组件的解析错误也带 id 与失败侧；案件文件可声明解释。
-- `crates/lang/tests/priority.rs`（18）：顶层 `priority` 与跨包边界——模块声明加载后记录
+- `crates/lang/tests/priority.rs`（23）：顶层 `priority` 与跨包边界——模块声明加载后记录
   winner/loser/`declared_in` 与全部出处，加载报告写表面声明；解析器接受一条声明带多条出处，
   也接受暂时没有出处的声明（加载期才拒绝），缺 `over` 与未限定名报解析错误；
   缺 namespace（案件文件）、缺可用出处、自环、目标不是规则、同一包同方向重复声明都拒绝，
   反向声明（`a over b` 之后再 `b over a`）合法并保留；同文件后声明的规则可以作为目标；
   跨包目标必须 `import` 目标包，规则内子句指向别的包时拒绝并提示用顶层声明。
+  实例条件一组：`when` 条件带 `w.`/`l.` 限定词正常加载；`winner.`/`loser.` 前缀、裸参数名、
+  侧别上不存在的参数名、非比较头（`add` 等）都在加载期拒绝。
 - `crates/lang/tests/import.rs`（16）：`import` 语法与加载校验——import 块可跨空行且位于 namespace 与
   所有声明之前，空 import 报在 import 行、行尾多 token 被拒、`import x@2018` 被词法拒绝、重复 import
   由解析层保留；案件与模块文件都可 import 已加载 namespace，报告按首次出现去重，未加载时报“尚未加载”
