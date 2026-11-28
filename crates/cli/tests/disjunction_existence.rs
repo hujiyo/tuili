@@ -139,7 +139,7 @@ fn a_disjunction_fires_when_only_the_second_branch_holds_and_records_it() {
     let output = session(&theory, &[":cert 有情 甲 乙".to_owned()]);
     assert_exit(&output, PROVED);
     let certificate = certificate_json(&output);
-    assert_eq!(certificate.format_version.get(), 14);
+    assert_eq!(certificate.format_version.get(), 15);
 
     // `有情 甲 乙` binds p := 甲, q := 乙, so branch 1 (`配偶 q p` = 配偶 乙 甲)
     // is the proof. Branch 0 (`配偶 甲 乙`) is false.
@@ -332,7 +332,7 @@ fn a_v10_or_v11_certificate_is_rejected_by_the_version_probe() {
     let text = certificate_text(&output);
     for old in [10, 11, 12] {
         let downgraded = text.replace(
-            "\"format_version\": 14",
+            "\"format_version\": 15",
             &format!("\"format_version\": {old}"),
         );
         let certificate_file = write_certificate("version", &downgraded);
@@ -341,7 +341,7 @@ fn a_v10_or_v11_certificate_is_rejected_by_the_version_probe() {
         let message = stderr(&verified);
         assert!(
             message.contains(&format!("unsupported certificate format version {old}"))
-                && message.contains("this build supports 14"),
+                && message.contains("this build supports 15"),
             "the version probe must reject v{old}: {message}"
         );
     }

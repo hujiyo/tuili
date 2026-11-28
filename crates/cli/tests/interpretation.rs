@@ -340,7 +340,7 @@ fn gap_and_cert_do_not_apply_a_loaded_interpretation() {
         "the certificate applies the inert interpretation:\n{json}"
     );
     let value: serde_json::Value = serde_json::from_str(&json).expect("certificate JSON parses");
-    assert_eq!(value["format_version"], 14);
+    assert_eq!(value["format_version"], 15);
     assert_eq!(
         value["interpretations"].as_array().map(Vec::len),
         Some(0),

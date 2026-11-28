@@ -293,7 +293,7 @@ fn the_certificate_is_v13_and_records_the_date_step() {
     let certificate = check(output, PROVED, &[]);
     let text = certificate_text(&certificate);
     let parsed: serde_json::Value = serde_json::from_str(&text).expect("the certificate is JSON");
-    assert_eq!(parsed["format_version"], 14, "{text}");
+    assert_eq!(parsed["format_version"], 15, "{text}");
     // A date literal has its own node kind, and the arithmetic step keeps both
     // forms: the rule's own conclusion and the evaluated day.
     assert!(text.contains("\"kind\": \"date\""), "{text}");
@@ -479,7 +479,7 @@ fn a_certificate_that_is_earlier_than_v13_is_refused() {
     let json = certificate_text(&output);
     for version in ["12", "11", "9", "1"] {
         let old = json.replace(
-            "\"format_version\": 14",
+            "\"format_version\": 15",
             &format!("\"format_version\": {version}"),
         );
         assert_ne!(old, json, "the fixture must record the version");
@@ -488,7 +488,7 @@ fn a_certificate_that_is_earlier_than_v13_is_refused() {
             "日期-诉讼时效.std",
             &[format!(":verify-cert {}", file.path_text())],
         );
-        check_stderr(verify, ERROR, &["supports 14"]);
+        check_stderr(verify, ERROR, &["supports 15"]);
     }
 }
 

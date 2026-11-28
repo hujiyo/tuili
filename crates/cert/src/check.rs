@@ -5298,6 +5298,9 @@ fn validate_edge_conditions(
             edge.conditions.len()
         )));
     }
+    if templates.is_empty() && edge.conditions.is_empty() {
+        return Ok(());
+    }
     let (winner_prop, loser_prop) = match winner_side {
         Side::Left => (&conflict.left, &conflict.right),
         Side::Right => (&conflict.right, &conflict.left),
