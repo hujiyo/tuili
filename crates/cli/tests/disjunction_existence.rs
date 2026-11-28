@@ -417,17 +417,21 @@ fn too_many_witness_candidates_fail_explicitly() {
 }
 
 #[test]
-fn verify_cert_discloses_that_branch_choices_are_logical_side_conditions() {
-    let theory = TempFile::new("disclosure", "std", THEORY);
+fn verify_cert_keeps_one_plain_kernel_line_for_compound_premises() {
+    let theory = TempFile::new("compound-kernel", "std", THEORY);
     let output = session(&theory, &[":cert 有情 甲 乙".to_owned()]);
     assert_exit(&output, PROVED);
-    let certificate_file = write_certificate("disclosure", &certificate_text(&output));
+    let certificate_file = write_certificate("compound-kernel", &certificate_text(&output));
     let verified = verify(&theory, &certificate_file, "有情 甲 乙");
     assert_exit(&verified, PROVED);
     let text = stdout(&verified);
     assert!(
-        text.contains("其中") && text.contains("步含析取/存在前提，分支选择由逻辑层复核"),
-        "verify-cert must disclose the kernel coverage boundary:\n{text}"
+        text.contains("内核证明：通过") && text.contains("根证明项通过内核"),
+        "a proved compound certificate must pass the kernel layer:\n{text}"
+    );
+    assert!(
+        !text.contains("分支选择由逻辑层复核") && !text.contains("析取/存在前提"),
+        "the branch/witness choice now enters the kernel proof term, so the coverage disclosure must be gone:\n{text}"
     );
 }
 

@@ -770,12 +770,11 @@ impl Library {
                             }
                             exists_binders.push(witness);
                         }
-                        // Only a plain premise proof is a kernel binder. A
-                        // compound premise is a logical side condition, so its
-                        // (optional) name does not enter the telescope.
-                        if matches!(p.kind, AstPremiseKind::Plain(_)) {
-                            binder_names.push(bind);
-                        }
+                        // Every premise binder is a kernel binder: the rule
+                        // constant takes one proof argument per premise, plain
+                        // or compound, so the binder occupies a telescope slot
+                        // and its name must not collide with another binder.
+                        binder_names.push(bind);
                     }
                     check_unique_binders(&binder_names)
                         .map_err(|e| LoadError::new(format!("`rule {n}`：{e}")))?;
@@ -925,9 +924,13 @@ impl Library {
                             kind,
                         };
                         let bind = premise.binder_or(i);
-                        if matches!(premise.kind, PremiseKind::Plain(_)) {
-                            binds.push((bind.to_string(), premise.kernel_type()));
-                        }
+                        // The conclusion and the later premises are elaborated
+                        // under the full telescope: parameters followed by every
+                        // premise binder, plain or compound. Skipping a
+                        // compound premise here would shift every later de
+                        // Bruijn index and make the conclusion name the wrong
+                        // binder.
+                        binds.push((bind.to_string(), premise.kernel_type()));
                         rule_premises.push(premise);
                     }
 

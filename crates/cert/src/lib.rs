@@ -261,6 +261,13 @@
 //! it changes no label and no exit code. The hint is not a grading, `:labels`
 //! does not print it, and it is suppressed whenever a declaration matches.
 
+// No custom `recursion_limit`: the recursive `CertExpr` enum hand-writes its
+// `Serialize`/`Deserialize` (see `expr.rs`), so there is no derive-generated
+// recursive generic solve to overflow. The remaining derived types are the
+// non-recursive records and tagged unions that already compiled under the
+// default limit; raising the limit only lets the solver run longer and does
+// not change the represented terms.
+
 mod closure;
 mod key;
 

@@ -7,7 +7,10 @@
 //!   node citing assumption `i` is `Var(assumptions.len() - 1 - i)`;
 //! * a rule node becomes `Const(rule)` applied first to the parameter values
 //!   from its bindings (in the rule's parameter order) and then to the proof
-//!   terms of its premises (in the rule's premise order);
+//!   terms of its premises (in the rule's premise order). A disjunctive
+//!   premise's proof is the selected branch wrapped in its nested sum
+//!   injection; an existential premise's proof is a `pair` of its closed
+//!   witness and the body proof;
 //! * an interpretation application becomes `Const(interpretation)` applied to
 //!   the proof term of its premise; the kernel's declaration type is
 //!   `from → to`, and the node's conclusion must be the declared `to`;
@@ -18,11 +21,11 @@
 //! * a [`Node::Gap`] has no proof term and cannot be a premise. A gap may be
 //!   the root; the report then has `root_proved = false`.
 //!
-//! The check is deliberately monotone: `unless` conditions are not part of the
-//! kernel type of a rule and are not inspected here. A certificate whose
-//! blocker is already proved still has a well-typed monotone proof term. The
-//! side conditions are a separate layer; this function must not be read as
-//! establishing the legal conclusion.
+//! The check is deliberately monotone: `unless` conditions and guards are not
+//! part of the kernel type of a rule and are not inspected here. A certificate
+//! whose blocker is already proved still has a well-typed monotone proof term.
+//! The defeater conditions are a separate layer; this function must not be read
+//! as establishing the legal conclusion.
 //!
 //! Structural errors (unknown rules, missing or extra bindings, out-of-range
 //! or forward premise references, gaps used as premises, bad assumption
@@ -252,17 +255,32 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                         KernelProofError::at(id, format!("前提 {premise} {reason}"))
                     })?;
                     let argument = match (&rule_decl.premises[index].kind, &selections[index]) {
-                        (PremiseKind::Plain(_), StepChoice::Plain) => Some(proof.clone()),
-                        (PremiseKind::Or(_), StepChoice::Branch)
-                        | (PremiseKind::Exists { .. }, StepChoice::Witness) => {
-                            // A compound premise is a logical side condition:
-                            // the kernel telescope does not carry its proof
-                            // term (the kernel's prefix-relative context types
-                            // cannot express the impredicative encoding). The
-                            // cited node's proposition is checked by the
-                            // logical certificate layer, which rejects a gap
-                            // node here as well.
-                            None
+                        (PremiseKind::Plain(_), StepChoice::Plain) => proof.clone(),
+                        (PremiseKind::Or(branches), StepChoice::Branch { branch }) => {
+                            // The nested sum is right-leaning and its last
+                            // level joins the last two branches directly, so
+                            // the final branch carries the proof under a bare
+                            // `inr` chain, while every earlier branch ends in
+                            // `inl`. The cited node proves the selected
+                            // branch; the injection is what places that proof
+                            // in the premise's sum type.
+                            let mut term = if *branch + 1 == branches.len() {
+                                proof.clone()
+                            } else {
+                                Expr::inl(proof.clone())
+                            };
+                            for _ in 0..*branch {
+                                term = Expr::inr(term);
+                            }
+                            term
+                        }
+                        (PremiseKind::Exists { .. }, StepChoice::Witness { witness }) => {
+                            // The dependent pair carries the closed witness in
+                            // its first component and the body proof in its
+                            // second; the kernel checks the witness against
+                            // the domain and the proof against the body
+                            // instantiated with that witness.
+                            Expr::pair(witness.clone(), proof.clone())
                         }
                         _ => {
                             return Err(KernelProofError::at(
@@ -274,9 +292,7 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                             ));
                         }
                     };
-                    if let Some(argument) = argument {
-                        arguments.push(argument);
-                    }
+                    arguments.push(argument);
                 }
 
                 let term = Expr::apps(Expr::constant(rule), arguments);
@@ -508,8 +524,14 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
 /// the certificate's `choices` array.
 enum StepChoice {
     Plain,
-    Branch,
-    Witness,
+    /// The selected zero-based branch of a disjunctive premise.
+    Branch {
+        branch: usize,
+    },
+    /// The closed witness of an existential premise.
+    Witness {
+        witness: Expr,
+    },
 }
 
 /// Structural resolution of a step's choices before building the kernel term.
@@ -570,7 +592,7 @@ fn resolve_step_choices(
                         ),
                     ));
                 }
-                StepChoice::Branch
+                StepChoice::Branch { branch: *branch }
             }
             (PremiseKind::Or(_), PremiseChoice::Witness { .. }) => {
                 return Err(KernelProofError::at(
@@ -581,7 +603,19 @@ fn resolve_step_choices(
                     ),
                 ));
             }
-            (PremiseKind::Exists { .. }, PremiseChoice::Witness { .. }) => StepChoice::Witness,
+            (PremiseKind::Exists { .. }, PremiseChoice::Witness { witness, .. }) => {
+                let witness = Expr::from(witness);
+                if !is_closed(&witness) {
+                    return Err(KernelProofError::at(
+                        id,
+                        format!(
+                            "规则 `{rule}` 的第 {} 个前提的存在见证不是闭合项",
+                            index + 1
+                        ),
+                    ));
+                }
+                StepChoice::Witness { witness }
+            }
             (PremiseKind::Exists { .. }, PremiseChoice::Branch { .. }) => {
                 return Err(KernelProofError::at(
                     id,
