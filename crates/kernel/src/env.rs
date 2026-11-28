@@ -1272,46 +1272,9 @@ impl RuleDecl {
         out
     }
 
-    /// How many plain premises precede premise `index`.
-    ///
-    /// This counts only plain premises: surface premise types and reasoner
-    /// patterns are elaborated under the plain-only prefix, while a compound
-    /// premise's branches and witness body are opened separately.
-    pub fn plain_premises_before(&self, index: usize) -> usize {
-        self.premises[..index]
-            .iter()
-            .filter(|premise| matches!(premise.kind, PremiseKind::Plain(_)))
-            .count()
-    }
-
-    /// How many plain premises the rule has in total.
-    ///
-    /// Used for the surface pattern depth of the conclusion, guards and
-    /// `unless` conditions, which are elaborated under the plain-only prefix.
-    pub fn plain_premise_count(&self) -> usize {
-        self.premises
-            .iter()
-            .filter(|premise| matches!(premise.kind, PremiseKind::Plain(_)))
-            .count()
-    }
-
     /// Names of the telescope binders, outermost first.
     pub fn binder_names(&self) -> Vec<Name> {
         self.telescope().into_iter().map(|(n, _)| n).collect()
-    }
-
-    /// Names visible to the surface pattern language: the parameters followed
-    /// by the plain premise binders only. A compound premise is opened as its
-    /// branches or its witness body, so its kernel telescope binder is not a
-    /// surface referable name.
-    fn pattern_binder_names(&self) -> Vec<Name> {
-        let mut out: Vec<Name> = self.params.iter().map(|(n, _)| n.clone()).collect();
-        for (i, premise) in self.premises.iter().enumerate() {
-            if matches!(premise.kind, PremiseKind::Plain(_)) {
-                out.push(premise.binder_or(i));
-            }
-        }
-        out
     }
 
     /// Check a rule's internal consistency: every premise, every `unless`
@@ -1426,9 +1389,11 @@ impl RuleDecl {
                 }
             }
             let bind = premise.binder_or(i);
-            if matches!(premise.kind, PremiseKind::Plain(_)) {
-                ctx.push(Some(bind), premise.kernel_type());
-            }
+            // Every premise binder is part of the kernel telescope, whether
+            // the premise is plain or compound: the rule constant takes one
+            // proof argument per premise, and later premises and the
+            // conclusion are elaborated under that full prefix.
+            ctx.push(Some(bind), premise.kernel_type());
         }
         for (i, u) in self.unlesses.iter().enumerate() {
             check::check(env, &ctx, u, &Expr::Sort(0))
@@ -1537,7 +1502,7 @@ impl RuleDecl {
     /// matches grounded facts against these patterns, and the kernel never
     /// sees them, so no soundness claim rests on this translation.
     fn open(&self, e: &Expr, in_scope: usize) -> Expr {
-        let names = self.pattern_binder_names();
+        let names = self.binder_names();
         open_vars(e, &names, 0, in_scope)
     }
 
@@ -1549,16 +1514,14 @@ impl RuleDecl {
     /// compound premises are opened by [`RuleDecl::open_premise`] instead.
     pub fn open_premise_plain(&self, i: usize) -> Expr {
         match &self.premises[i].kind {
-            PremiseKind::Plain(ty) => {
-                self.open(ty, self.params.len() + self.plain_premises_before(i))
-            }
+            PremiseKind::Plain(ty) => self.open(ty, self.params.len() + i),
             _ => Expr::Sort(0),
         }
     }
 
     /// Open one premise into the reasoner's pattern language.
     pub fn open_premise(&self, i: usize) -> OpenPremise {
-        let in_scope = self.params.len() + self.plain_premises_before(i);
+        let in_scope = self.params.len() + i;
         match &self.premises[i].kind {
             PremiseKind::Plain(ty) => OpenPremise::Plain(self.open(ty, in_scope)),
             PremiseKind::Or(branches) => {
@@ -1574,7 +1537,7 @@ impl RuleDecl {
                 // the prefix binder `k` away. The prefix contains params and
                 // plain premises before this one; later plain premise binders
                 // are not in scope here.
-                let mut names: Vec<Name> = self.pattern_binder_names().into_iter().take(in_scope).collect();
+                let mut names: Vec<Name> = self.binder_names().into_iter().take(in_scope).collect();
                 names.push(binder.clone());
                 OpenPremise::Exists {
                     binder: binder.clone(),
@@ -1588,10 +1551,7 @@ impl RuleDecl {
     /// Open branch `j` of the disjunctive premise `i`.
     pub fn open_branch(&self, i: usize, j: usize) -> Expr {
         match &self.premises[i].kind {
-            PremiseKind::Or(branches) => self.open(
-                &branches[j],
-                self.params.len() + self.plain_premises_before(i),
-            ),
+            PremiseKind::Or(branches) => self.open(&branches[j], self.params.len() + i),
             _ => Expr::Sort(0),
         }
     }
@@ -1601,8 +1561,8 @@ impl RuleDecl {
     pub fn open_exists_body(&self, i: usize) -> Expr {
         match &self.premises[i].kind {
             PremiseKind::Exists { binder, body, .. } => {
-                let prefix = self.params.len() + self.plain_premises_before(i);
-                let mut names: Vec<Name> = self.pattern_binder_names().into_iter().take(prefix).collect();
+                let prefix = self.params.len() + i;
+                let mut names: Vec<Name> = self.binder_names().into_iter().take(prefix).collect();
                 names.push(binder.clone());
                 open_vars(body, &names, 0, prefix + 1)
             }
@@ -1623,10 +1583,7 @@ impl RuleDecl {
     }
 
     pub fn open_conclusion(&self) -> Expr {
-        self.open(
-            &self.conclusion,
-            self.params.len() + self.plain_premise_count(),
-        )
+        self.open(&self.conclusion, self.params.len() + self.premises.len())
     }
 
     /// Open a `guard` into a pattern: its parameters become `?<binder>`.
@@ -1636,15 +1593,12 @@ impl RuleDecl {
     /// alone. The reasoner closes this pattern with the instance's bindings and
     /// evaluates it; the certificate checker rebuilds it the same way.
     pub fn open_guard(&self, i: usize) -> Expr {
-        self.open(
-            &self.guards[i],
-            self.params.len() + self.plain_premise_count(),
-        )
+        self.open(&self.guards[i], self.params.len() + self.premises.len())
     }
 
     /// Open an [`unless`] expression that has already been unpacked.
     pub fn open_unless_text(&self, e: &Expr) -> Expr {
-        self.open(e, self.params.len() + self.plain_premise_count())
+        self.open(e, self.params.len() + self.premises.len())
     }
 }
 

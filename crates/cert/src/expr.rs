@@ -6,7 +6,10 @@
 
 use std::fmt;
 
+use serde::de::Error as DeError;
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use std_deduce_kernel::{Date, Expr};
 
@@ -62,8 +65,17 @@ impl<'de> Deserialize<'de> for CertDate {
 /// Semantics match [`Expr`]: `Var` is a de Bruijn index counting binders
 /// outward, and binder names are presentational metadata. The conversion is
 /// structural; it neither normalizes nor type-checks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+///
+/// The sum/pair forms mirror the kernel: `sum` and `sigma` carry their
+/// component expressions, `inl`/`inr`/`fst`/`snd` carry one `value`, `case`
+/// carries `sum`/`left`/`right`, and `pair` carries `first`/`second`. Every
+/// variant serializes under its `snake_case` `kind` tag like the rest.
+// `Serialize`/`Deserialize` are hand-written below. This enum is recursive
+// (most variants nest `Box<CertExpr>`); letting serde derive them makes the
+// trait solver walk the recursive field bounds and overflow even at a raised
+// recursion limit. The manual impl dispatches on the `kind` tag the same way
+// the derive would, without generating that recursive generic solve.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CertExpr {
     /// A universe. `Sort 0` is `Prop`.
     Sort { level: u32 },
@@ -138,6 +150,322 @@ pub enum CertExpr {
     Snd(Box<CertExpr>),
 }
 
+impl Serialize for CertExpr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            CertExpr::Sort { level } => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "sort")?;
+                map.serialize_field("level", level)?;
+                map.end()
+            }
+            CertExpr::Var { index } => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "var")?;
+                map.serialize_field("index", index)?;
+                map.end()
+            }
+            CertExpr::Const { name } => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "const")?;
+                map.serialize_field("name", name)?;
+                map.end()
+            }
+            CertExpr::Num { value } => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "num")?;
+                map.serialize_field("value", value)?;
+                map.end()
+            }
+            CertExpr::Date { value } => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "date")?;
+                map.serialize_field("value", value)?;
+                map.end()
+            }
+            CertExpr::Pi {
+                binder,
+                domain,
+                codomain,
+            } => {
+                let mut map = serializer.serialize_struct("CertExpr", 4)?;
+                map.serialize_field("kind", "pi")?;
+                map.serialize_field("binder", binder)?;
+                map.serialize_field("domain", domain)?;
+                map.serialize_field("codomain", codomain)?;
+                map.end()
+            }
+            CertExpr::Lam {
+                binder,
+                domain,
+                body,
+            } => {
+                let mut map = serializer.serialize_struct("CertExpr", 4)?;
+                map.serialize_field("kind", "lam")?;
+                map.serialize_field("binder", binder)?;
+                map.serialize_field("domain", domain)?;
+                map.serialize_field("body", body)?;
+                map.end()
+            }
+            CertExpr::App { func, arg } => {
+                let mut map = serializer.serialize_struct("CertExpr", 3)?;
+                map.serialize_field("kind", "app")?;
+                map.serialize_field("func", func)?;
+                map.serialize_field("arg", arg)?;
+                map.end()
+            }
+            CertExpr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                let mut map = serializer.serialize_struct("CertExpr", 4)?;
+                map.serialize_field("kind", "let")?;
+                map.serialize_field("binder", binder)?;
+                map.serialize_field("value", value)?;
+                map.serialize_field("body", body)?;
+                map.end()
+            }
+            CertExpr::Sum { left, right } => {
+                let mut map = serializer.serialize_struct("CertExpr", 3)?;
+                map.serialize_field("kind", "sum")?;
+                map.serialize_field("left", left)?;
+                map.serialize_field("right", right)?;
+                map.end()
+            }
+            CertExpr::Sigma {
+                binder,
+                domain,
+                body,
+            } => {
+                let mut map = serializer.serialize_struct("CertExpr", 4)?;
+                map.serialize_field("kind", "sigma")?;
+                map.serialize_field("binder", binder)?;
+                map.serialize_field("domain", domain)?;
+                map.serialize_field("body", body)?;
+                map.end()
+            }
+            CertExpr::Inl(value) => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "inl")?;
+                map.serialize_field("value", value)?;
+                map.end()
+            }
+            CertExpr::Inr(value) => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "inr")?;
+                map.serialize_field("value", value)?;
+                map.end()
+            }
+            CertExpr::Case { sum, left, right } => {
+                let mut map = serializer.serialize_struct("CertExpr", 4)?;
+                map.serialize_field("kind", "case")?;
+                map.serialize_field("sum", sum)?;
+                map.serialize_field("left", left)?;
+                map.serialize_field("right", right)?;
+                map.end()
+            }
+            CertExpr::Pair { first, second } => {
+                let mut map = serializer.serialize_struct("CertExpr", 3)?;
+                map.serialize_field("kind", "pair")?;
+                map.serialize_field("first", first)?;
+                map.serialize_field("second", second)?;
+                map.end()
+            }
+            CertExpr::Fst(pair) => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "fst")?;
+                map.serialize_field("value", pair)?;
+                map.end()
+            }
+            CertExpr::Snd(pair) => {
+                let mut map = serializer.serialize_struct("CertExpr", 2)?;
+                map.serialize_field("kind", "snd")?;
+                map.serialize_field("value", pair)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CertExpr {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Parsing through `Value` mirrors `Explicit`: the strict map and field
+        // errors stay readable, and the recursive `Box<CertExpr>` fields are
+        // parsed by the same `from_value` dispatch instead of a derive-generated
+        // recursive generic solve.
+        let value = Value::deserialize(deserializer)?;
+        CertExpr::from_value(value).map_err(D::Error::custom)
+    }
+}
+
+/// A JSON expression that cannot be read back into a [`CertExpr`].
+#[derive(Debug)]
+enum ExprJsonError {
+    /// A required field is absent.
+    Missing(String),
+    /// A field this variant does not carry is present.
+    Unknown(String),
+    /// The value has the wrong shape or tag.
+    Message(String),
+}
+
+impl fmt::Display for ExprJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExprJsonError::Missing(field) => write!(f, "missing field `{field}`"),
+            ExprJsonError::Unknown(field) => write!(f, "unknown field `{field}`"),
+            ExprJsonError::Message(text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for ExprJsonError {}
+
+impl CertExpr {
+    /// Parse one JSON object into an expression, dispatching on its `kind` tag.
+    fn from_value(value: Value) -> Result<CertExpr, ExprJsonError> {
+        let mut map = value
+            .as_object()
+            .cloned()
+            .ok_or_else(|| ExprJsonError::Message("expression must be a JSON object".to_owned()))?;
+        let kind = match map.remove("kind") {
+            Some(Value::String(kind)) => kind,
+            Some(_) => {
+                return Err(ExprJsonError::Message(
+                    "field `kind` must be a string".to_owned(),
+                ))
+            }
+            None => return Err(ExprJsonError::Missing("kind".to_owned())),
+        };
+        let expr = match kind.as_str() {
+            "sort" => CertExpr::Sort {
+                level: take_u32(&mut map, "level")?,
+            },
+            "var" => CertExpr::Var {
+                index: take_u32(&mut map, "index")?,
+            },
+            "const" => CertExpr::Const {
+                name: take_string(&mut map, "name")?,
+            },
+            "num" => CertExpr::Num {
+                value: take_i64(&mut map, "value")?,
+            },
+            "date" => CertExpr::Date {
+                value: take_date(&mut map, "value")?,
+            },
+            "pi" => CertExpr::Pi {
+                binder: take_opt_string(&mut map, "binder")?,
+                domain: take_expr(&mut map, "domain")?,
+                codomain: take_expr(&mut map, "codomain")?,
+            },
+            "lam" => CertExpr::Lam {
+                binder: take_opt_string(&mut map, "binder")?,
+                domain: take_expr(&mut map, "domain")?,
+                body: take_expr(&mut map, "body")?,
+            },
+            "app" => CertExpr::App {
+                func: take_expr(&mut map, "func")?,
+                arg: take_expr(&mut map, "arg")?,
+            },
+            "let" => CertExpr::Let {
+                binder: take_opt_string(&mut map, "binder")?,
+                value: take_expr(&mut map, "value")?,
+                body: take_expr(&mut map, "body")?,
+            },
+            "sum" => CertExpr::Sum {
+                left: take_expr(&mut map, "left")?,
+                right: take_expr(&mut map, "right")?,
+            },
+            "sigma" => CertExpr::Sigma {
+                binder: take_opt_string(&mut map, "binder")?,
+                domain: take_expr(&mut map, "domain")?,
+                body: take_expr(&mut map, "body")?,
+            },
+            "inl" => CertExpr::Inl(take_expr(&mut map, "value")?),
+            "inr" => CertExpr::Inr(take_expr(&mut map, "value")?),
+            "case" => CertExpr::Case {
+                sum: take_expr(&mut map, "sum")?,
+                left: take_expr(&mut map, "left")?,
+                right: take_expr(&mut map, "right")?,
+            },
+            "pair" => CertExpr::Pair {
+                first: take_expr(&mut map, "first")?,
+                second: take_expr(&mut map, "second")?,
+            },
+            "fst" => CertExpr::Fst(take_expr(&mut map, "value")?),
+            "snd" => CertExpr::Snd(take_expr(&mut map, "value")?),
+            other => return Err(ExprJsonError::Message(format!("unknown variant `{other}`"))),
+        };
+        if let Some(unknown) = map.keys().next() {
+            return Err(ExprJsonError::Unknown(unknown.clone()));
+        }
+        Ok(expr)
+    }
+}
+
+type JsonMap = serde_json::Map<String, Value>;
+
+fn take_value(map: &mut JsonMap, key: &str) -> Result<Value, ExprJsonError> {
+    map.remove(key)
+        .ok_or_else(|| ExprJsonError::Missing(key.to_owned()))
+}
+
+fn take_u32(map: &mut JsonMap, key: &str) -> Result<u32, ExprJsonError> {
+    match take_value(map, key)? {
+        Value::Number(number) => number
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .ok_or_else(|| ExprJsonError::Message(format!("field `{key}` must be a u32 integer"))),
+        _ => Err(ExprJsonError::Message(format!(
+            "field `{key}` must be a u32 integer"
+        ))),
+    }
+}
+
+fn take_i64(map: &mut JsonMap, key: &str) -> Result<i64, ExprJsonError> {
+    match take_value(map, key)? {
+        Value::Number(number) => number
+            .as_i64()
+            .ok_or_else(|| ExprJsonError::Message(format!("field `{key}` must be an i64 integer"))),
+        _ => Err(ExprJsonError::Message(format!(
+            "field `{key}` must be an i64 integer"
+        ))),
+    }
+}
+
+fn take_string(map: &mut JsonMap, key: &str) -> Result<String, ExprJsonError> {
+    match take_value(map, key)? {
+        Value::String(text) => Ok(text),
+        _ => Err(ExprJsonError::Message(format!(
+            "field `{key}` must be a string"
+        ))),
+    }
+}
+
+fn take_opt_string(map: &mut JsonMap, key: &str) -> Result<Option<String>, ExprJsonError> {
+    match take_value(map, key)? {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text)),
+        _ => Err(ExprJsonError::Message(format!(
+            "field `{key}` must be a string or null"
+        ))),
+    }
+}
+
+fn take_expr(map: &mut JsonMap, key: &str) -> Result<Box<CertExpr>, ExprJsonError> {
+    CertExpr::from_value(take_value(map, key)?).map(Box::new)
+}
+
+fn take_date(map: &mut JsonMap, key: &str) -> Result<CertDate, ExprJsonError> {
+    match take_value(map, key)? {
+        Value::String(text) => CertDate::parse(&text).map_err(ExprJsonError::Message),
+        _ => Err(ExprJsonError::Message(format!(
+            "field `{key}` must be a string"
+        ))),
+    }
+}
+
 /// A kernel expression cannot be written into the certificate IR: only a
 /// de Bruijn index that overflows the certificate's 32-bit index field can
 /// fail the conversion; every expression form has an IR variant.
@@ -166,9 +494,7 @@ impl TryFrom<&Expr> for CertExpr {
         Ok(match expr {
             Expr::Sort(level) => CertExpr::Sort { level: *level },
             Expr::Var(index) => CertExpr::Var {
-                index: u32::try_from(*index).map_err(|_| ExprEncodeError {
-                    index: *index,
-                })?,
+                index: u32::try_from(*index).map_err(|_| ExprEncodeError { index: *index })?,
             },
             Expr::Const(name) => CertExpr::Const {
                 name: name.to_string(),
@@ -204,11 +530,7 @@ impl TryFrom<&Expr> for CertExpr {
                 left: Box::new(CertExpr::try_from(left.as_ref())?),
                 right: Box::new(CertExpr::try_from(right.as_ref())?),
             },
-            Expr::Sigma {
-                name,
-                domain,
-                body,
-            } => CertExpr::Sigma {
+            Expr::Sigma { name, domain, body } => CertExpr::Sigma {
                 binder: name.as_deref().map(str::to_owned),
                 domain: Box::new(CertExpr::try_from(domain.as_ref())?),
                 body: Box::new(CertExpr::try_from(body.as_ref())?),

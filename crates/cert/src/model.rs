@@ -1302,11 +1302,7 @@ fn check_expression(expression: &CertExpr, place: &str) -> Result<(), String> {
                 pending.push(body);
             }
             CertExpr::Inl(value) | CertExpr::Inr(value) => pending.push(value),
-            CertExpr::Case {
-                sum,
-                left,
-                right,
-            } => {
+            CertExpr::Case { sum, left, right } => {
                 pending.push(sum);
                 pending.push(left);
                 pending.push(right);

@@ -465,12 +465,19 @@ fn exists_rule_node(env: &Env, witness: &str) -> Node {
 fn a_disjunctive_premise_injection_enters_the_kernel_proof_term() {
     let env = env(OR_THEORY);
     // The assumption proves branch 1 (`配偶 q p` = 配偶 乙 甲) under p := 甲,
-    // q := 乙, so the kernel term wraps it as `inr (inl h)`.
+    // q := 乙. The two-branch sum ends at this branch, so the kernel term
+    // wraps it as a bare `inr h`.
     let cert = certificate(
         vec![premise(binary("配偶", "乙", "甲"))],
         vec![
             assumption_node(0),
-            or_rule_node(&env, PremiseChoice::Branch { premise: 0, branch: 1 }),
+            or_rule_node(
+                &env,
+                PremiseChoice::Branch {
+                    premise: 0,
+                    branch: 1,
+                },
+            ),
         ],
         Some(1),
     );
@@ -500,7 +507,13 @@ fn a_forged_branch_injection_is_rejected_by_the_kernel() {
         vec![premise(binary("配偶", "乙", "甲"))],
         vec![
             assumption_node(0),
-            or_rule_node(&env, PremiseChoice::Branch { premise: 0, branch: 0 }),
+            or_rule_node(
+                &env,
+                PremiseChoice::Branch {
+                    premise: 0,
+                    branch: 0,
+                },
+            ),
         ],
         Some(1),
     );

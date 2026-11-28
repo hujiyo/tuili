@@ -256,13 +256,19 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                     })?;
                     let argument = match (&rule_decl.premises[index].kind, &selections[index]) {
                         (PremiseKind::Plain(_), StepChoice::Plain) => proof.clone(),
-                        (PremiseKind::Or(_), StepChoice::Branch { branch }) => {
-                            // The nested right-leaning sum encodes branch 0 as
-                            // `inl` and branch `j > 0` as `inr` repeated `j`
-                            // times around `inl`. The cited node proves the
-                            // selected branch; the injection is what places
-                            // that proof in the premise's sum type.
-                            let mut term = Expr::inl(proof.clone());
+                        (PremiseKind::Or(branches), StepChoice::Branch { branch }) => {
+                            // The nested sum is right-leaning and its last
+                            // level joins the last two branches directly, so
+                            // the final branch carries the proof under a bare
+                            // `inr` chain, while every earlier branch ends in
+                            // `inl`. The cited node proves the selected
+                            // branch; the injection is what places that proof
+                            // in the premise's sum type.
+                            let mut term = if *branch + 1 == branches.len() {
+                                proof.clone()
+                            } else {
+                                Expr::inl(proof.clone())
+                            };
                             for _ in 0..*branch {
                                 term = Expr::inr(term);
                             }
@@ -519,9 +525,13 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
 enum StepChoice {
     Plain,
     /// The selected zero-based branch of a disjunctive premise.
-    Branch { branch: usize },
+    Branch {
+        branch: usize,
+    },
     /// The closed witness of an existential premise.
-    Witness { witness: Expr },
+    Witness {
+        witness: Expr,
+    },
 }
 
 /// Structural resolution of a step's choices before building the kernel term.
