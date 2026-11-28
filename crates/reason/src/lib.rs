@@ -3488,12 +3488,14 @@ impl<'a> Reasoner<'a> {
                 }
             }
             let mut cloned = edge.clone();
-            if edge_undecided {
-                cloned.records = undecided_records;
-                undecided.push(cloned);
-            } else if edge_failed {
+            // A pair known to fail outranks an undecided pair: the edge is
+            // unavailable whenever some pair's condition is false.
+            if edge_failed {
                 cloned.records = failed_records;
                 failed.push(cloned);
+            } else if edge_undecided {
+                cloned.records = undecided_records;
+                undecided.push(cloned);
             }
         }
         if !undecided.is_empty() {
@@ -3567,9 +3569,10 @@ impl<'a> Reasoner<'a> {
         loser: &Witness,
     ) -> Result<(EdgeOutcome, Vec<ConditionRecord>), String> {
         let mut failed = false;
+        let mut undecided = false;
         let mut records = Vec::with_capacity(edge.condition.len());
         for template in &edge.condition {
-            let instance = close_condition(template, &winner.bindings, &loser.bindings);
+            let instance = close_condition(template, &winner.bindings, &loser.bindings)?;
             let evaluated = evaluate_arithmetic(self.env, &instance).map_err(|error| {
                 format!(
                     "优先级条件无法计算：{error}（条件「{}」，实例「{}」）",
@@ -3586,13 +3589,19 @@ impl<'a> Reasoner<'a> {
             match holds {
                 Some(true) => continue,
                 Some(false) => failed = true,
-                None => return Ok((EdgeOutcome::Undecided, records)),
+                None => undecided = true,
             }
         }
+        // Failed outranks undecided: one clause known false makes the edge
+        // unavailable regardless of another clause that could not be judged
+        // (false ∧ unknown = false). Classifying after the full pass also
+        // makes the outcome independent of clause writing order.
         let outcome = if edge.condition.is_empty() {
             EdgeOutcome::Covers
         } else if failed {
             EdgeOutcome::Failed
+        } else if undecided {
+            EdgeOutcome::Undecided
         } else {
             EdgeOutcome::Covers
         };
@@ -6062,9 +6071,14 @@ enum EdgeOutcome {
 
 /// Substitute the closed bindings of the two witnesses into an edge condition
 /// template. `w.<p>` placeholders take the winner witness's bindings, `l.<q>`
-/// the loser witness's. A placeholder the bindings leave open survives as a
-/// constant, which the evaluator reads as an undecided operand.
-fn close_condition(p: &Expr, winner: &[(Name, Expr)], loser: &[(Name, Expr)]) -> Expr {
+/// the loser witness's. A placeholder whose parameter is absent from the side's
+/// binding table is an explicit error: the checker/reasoner never leaves a
+/// `w.`/`l.` placeholder open to be evaluated.
+fn close_condition(
+    p: &Expr,
+    winner: &[(Name, Expr)],
+    loser: &[(Name, Expr)],
+) -> Result<Expr, String> {
     match p {
         Expr::Const(n) => {
             if let Some(rest) = n.strip_prefix("w.") {
@@ -6074,7 +6088,9 @@ fn close_condition(p: &Expr, winner: &[(Name, Expr)], loser: &[(Name, Expr)]) ->
                     .rev()
                     .find(|(k, _)| *k == key)
                     .map(|(_, v)| v.clone())
-                    .unwrap_or_else(|| p.clone())
+                    .ok_or_else(|| {
+                        format!("条件占位 `w.{rest}` 在胜方见证绑定表中缺失")
+                    })
             } else if let Some(rest) = n.strip_prefix("l.") {
                 let key = std_deduce_kernel::name(rest);
                 loser
@@ -6082,16 +6098,18 @@ fn close_condition(p: &Expr, winner: &[(Name, Expr)], loser: &[(Name, Expr)]) ->
                     .rev()
                     .find(|(k, _)| *k == key)
                     .map(|(_, v)| v.clone())
-                    .unwrap_or_else(|| p.clone())
+                    .ok_or_else(|| {
+                        format!("条件占位 `l.{rest}` 在败方见证绑定表中缺失")
+                    })
             } else {
-                p.clone()
+                Ok(p.clone())
             }
         }
-        Expr::App { func, arg } => Expr::app(
-            close_condition(func, winner, loser),
-            close_condition(arg, winner, loser),
-        ),
-        other => other.clone(),
+        Expr::App { func, arg } => Ok(Expr::app(
+            close_condition(func, winner, loser)?,
+            close_condition(arg, winner, loser)?,
+        )),
+        other => Ok(other.clone()),
     }
 }
 

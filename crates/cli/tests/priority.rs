@@ -206,6 +206,17 @@ priority pkg.special.适用特别法 over pkg.general.适用一般法 when (le l
   source text "中华人民共和国立法法" locator "第九十二条" version "2023"
 "#;
 
+/// Unconditional same-direction edge, declared in a second package so the
+/// loader's per-package duplicate-direction gate does not reject it.
+const ORDER_UNCOND: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.orderuncond
+
+priority pkg.special.适用特别法 over pkg.general.适用一般法
+  source text "总则" locator "第一条" version "2023"
+"#;
+
 /// A condition over the case individual, which is not an Int/Date literal:
 /// the comparison cannot reduce to a boolean, so the edge is undecided.
 const ORDER_UNDECIDED: &str = r#"
@@ -239,6 +250,34 @@ priority pkg.special.适用特别法 over pkg.general.适用一般法 when (le l
   source text "双向" locator "第一条" version "2023"
 priority pkg.general.适用一般法 over pkg.special.适用特别法 when (le w.a l.a)
   source text "双向" locator "第二条" version "2023"
+"#;
+
+/// Two conjunctive clauses: one Int comparison that evaluates false, and one
+/// case-individual comparison that stays undecided. A false clause must win
+/// over an undecided one (false ∧ unknown = false), independent of clause
+/// writing order.
+const ORDER_MIXED_A: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.order
+
+priority pkg.special.适用特别法 over pkg.general.适用一般法
+  when (le l.a w.a)
+  when (le w.c l.c)
+  source text "混合条件" locator "第一条" version "2023"
+"#;
+
+/// The same two clauses as [`ORDER_MIXED_A`], swapped into the other order, to
+/// pin the Failed-vs-Undecided classification against clause order.
+const ORDER_MIXED_B: &str = r#"
+import pkg.general
+import pkg.special
+namespace pkg.order
+
+priority pkg.special.适用特别法 over pkg.general.适用一般法
+  when (le w.c l.c)
+  when (le l.a w.a)
+  source text "混合条件" locator "第一条" version "2023"
 "#;
 
 /// Date-parameter variant: the edge compares two calendar dates.
@@ -962,6 +1001,68 @@ fn a_tampered_condition_instance_fails_the_certificate_check() {
 }
 
 #[test]
+fn a_certificate_dropping_a_declared_condition_fails_the_check() {
+    let temp = TempDir::new("condition-drop-tamper");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.lock();
+    let case = condition_case(&temp, 3000, 9000);
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let mut certificate = certificate_value(&exported);
+    let edge = &mut certificate["conflicts"][0]["resolution"]["basis"]["edges"][0];
+    edge["conditions"] = serde_json::json!([]);
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "condition-drop.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    let out = stdout(&verified);
+    assert!(out.contains("漏记条件记录"), "{out}");
+}
+
+#[test]
+fn a_certificate_fabricating_a_condition_on_an_unconditional_edge_fails_the_check() {
+    // First, export a genuine conditional certificate only to lift a valid
+    // condition record object; the verified environment below declares an
+    // unconditional edge, so any attached record is fabricated.
+    let source = TempDir::new("condition-fabricate-source");
+    install_condition_packs(&source);
+    source.package("pkg.order", "pkg.order", ORDER_COND);
+    source.lock();
+    let source_case = condition_case(&source, 3000, 9000);
+    let source_exported = load_and(&source, &source_case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&source_exported, PROVED);
+    let record = certificate_value(&source_exported)["conflicts"][0]["resolution"]["basis"]["edges"][0]["conditions"][0].clone();
+
+    let temp = TempDir::new("condition-fabricate-tamper");
+    install_condition_packs(&temp);
+    temp.package("pkg.orderuncond", "pkg.orderuncond", ORDER_UNCOND);
+    temp.lock();
+    let case = condition_case_with(
+        &temp,
+        3000,
+        9000,
+        &["pkg.vocab", "pkg.general", "pkg.special", "pkg.orderuncond"],
+        "fabricate.std",
+    );
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let mut certificate = certificate_value(&exported);
+    let edge = &mut certificate["conflicts"][0]["resolution"]["basis"]["edges"][0];
+    edge["conditions"] = serde_json::json!([record]);
+    let tampered = serde_json::to_string_pretty(&certificate).unwrap();
+    let file = write_certificate(&temp, "condition-fabricate.json", &tampered);
+
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, ERROR);
+    let out = stdout(&verified);
+    assert!(out.contains("记录了条件记录"), "{out}");
+}
+
+#[test]
 fn an_unreducible_condition_leaves_the_conflict_undecided_with_null() {
     let temp = TempDir::new("condition-undecided");
     install_condition_packs(&temp);
@@ -1191,6 +1292,71 @@ fn a_date_comparison_condition_decides_and_rechecks() {
     assert_eq!(record["holds"], serde_json::json!(true), "{certificate}");
 
     let file = write_certificate(&temp, "condition-date.json", &certificate_json(&exported));
+    let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+    assert_exit(&verified, PROVED);
+}
+
+#[test]
+fn a_false_clause_and_an_undecided_clause_classify_failed_in_either_order() {
+    for order in [ORDER_MIXED_A, ORDER_MIXED_B] {
+        let temp = TempDir::new("condition-mixed");
+        install_condition_packs(&temp);
+        temp.package("pkg.order", "pkg.order", order);
+        temp.lock();
+        // General 9000, special 3000: the Int clause fails (9000 ≤ 3000 is
+        // false) while the case-individual clause stays undecided. The edge
+        // must be `condition_failed`, not `condition_undecided`, in either
+        // clause order, and the exported certificate must recheck.
+        let case = condition_case(&temp, 9000, 3000);
+
+        let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+        assert_exit(&exported, UNRESOLVED);
+        let certificate = certificate_value(&exported);
+        let kind = certificate["conflicts"][0]["resolution"]["reason"]["kind"].clone();
+        assert_eq!(kind, "condition_failed", "{certificate}");
+
+        let file = write_certificate(&temp, "mixed.json", &certificate_json(&exported));
+        let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
+        assert_exit(&verified, UNRESOLVED);
+    }
+}
+
+#[test]
+fn an_unconditional_edge_coexists_with_a_conditional_edge_same_direction() {
+    let temp = TempDir::new("condition-coexist");
+    install_condition_packs(&temp);
+    temp.package("pkg.order", "pkg.order", ORDER_COND);
+    temp.package("pkg.orderuncond", "pkg.orderuncond", ORDER_UNCOND);
+    temp.lock();
+    // The conditional edge fails for this pair, but the unconditional edge
+    // covers every instance pair, so the conflict is still decided; the
+    // conditional declaration is still rechecked, not silently dropped.
+    let case = condition_case_with(
+        &temp,
+        9000,
+        3000,
+        &[
+            "pkg.vocab",
+            "pkg.general",
+            "pkg.special",
+            "pkg.order",
+            "pkg.orderuncond",
+        ],
+        "coexist.std",
+    );
+
+    let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
+    assert_exit(&exported, PROVED);
+    let certificate = certificate_value(&exported);
+    let edges = &certificate["conflicts"][0]["resolution"]["basis"]["edges"];
+    let has_unconditional = edges.as_array().unwrap().iter().any(|edge| {
+        edge["conditions"]
+            .as_array()
+            .map_or(true, |conditions| conditions.is_empty())
+    });
+    assert!(has_unconditional, "{certificate}");
+
+    let file = write_certificate(&temp, "coexist.json", &certificate_json(&exported));
     let verified = load_and(&temp, &case, &format!(":verify-cert {}", file.display()));
     assert_exit(&verified, PROVED);
 }

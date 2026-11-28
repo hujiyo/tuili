@@ -5510,8 +5510,11 @@ fn validate_edge_conditions(
             return Err(fail(
                 Some(winner_witnesses[0].node),
                 format!(
-                    "定位不到规则 `{}` / `{}` 与证书记录实例一致的见证绑定：条件绑定串侧或被调换",
-                    edge.winner, edge.loser
+                    "定位不到规则 `{}` / `{}` 与证书记录实例一致的见证绑定：条件绑定串侧或被调换（胜方节点 {}，败方节点 {}）",
+                    edge.winner,
+                    edge.loser,
+                    winner_witnesses[0].node,
+                    loser_witnesses[0].node
                 ),
             ));
         }
@@ -5521,41 +5524,47 @@ fn validate_edge_conditions(
                 Some(matched[0].0.node),
                 format!(
                     "证书对规则 `{}` / `{}` 的记录实例同时匹配到 {} 组不同见证绑定：\
-                     证书存在歧义，必须按绑定结构精确到一组见证",
+                     证书存在歧义，必须按绑定结构精确到一组见证（胜方节点 {}，败方节点 {}）",
                     edge.winner,
                     edge.loser,
-                    matched.len()
+                    matched.len(),
+                    matched[0].0.node,
+                    matched[0].1.node
                 ),
             ));
         }
     };
     let winner_bindings = &locked_winner.bindings;
     let loser_bindings = &locked_loser.bindings;
+    let pair_tag = format!(
+        "（胜方节点 {}，败方节点 {}）",
+        locked_winner.node, locked_loser.node
+    );
     for (index, (record, template)) in edge.conditions.iter().zip(templates).enumerate() {
         let position = index + 1;
         if expression_key(&Expr::from(&record.template)) != expression_key(template) {
             return Err(fail(
                 Some(locked_winner.node),
-                format!("第 {position} 条条件的声明形式与环境规则声明不一致"),
+                format!("第 {position} 条条件的声明形式与环境规则声明不一致 {pair_tag}"),
             ));
         }
         let expected_instance = close_condition(template, winner_bindings, loser_bindings)
             .map_err(|error| {
                 fail(
                     Some(locked_winner.node),
-                    format!("第 {position} 条条件：{error}"),
+                    format!("第 {position} 条条件：{error} {pair_tag}"),
                 )
             })?;
         if expression_key(&Expr::from(&record.instance)) != expression_key(&expected_instance) {
             return Err(fail(
                 Some(locked_winner.node),
-                format!("第 {position} 条条件按两侧绑定得到的形态与证书记录不一致"),
+                format!("第 {position} 条条件按两侧绑定得到的形态与证书记录不一致 {pair_tag}"),
             ));
         }
         let evaluated = evaluate_arithmetic(env, &expected_instance).map_err(|error| {
             fail(
                 Some(locked_winner.node),
-                format!("第 {position} 条条件无法重算：{error}"),
+                format!("第 {position} 条条件无法重算：{error} {pair_tag}"),
             )
         })?;
         let expected = std_deduce_kernel::builtin::truth_value(&evaluated);
@@ -5564,7 +5573,7 @@ fn validate_edge_conditions(
             return Err(fail(
                 Some(locked_winner.node),
                 format!(
-                    "第 {position} 条条件记录的真值与重算结果不一致（记录 {}，重算 {}）",
+                    "第 {position} 条条件记录的真值与重算结果不一致（记录 {}，重算 {}）{pair_tag}",
                     match recorded {
                         Some(true) => "true",
                         Some(false) => "false",
