@@ -1252,7 +1252,7 @@ fn check_with(
                 })?;
         }
         validate_provenance(env, cert, &facts, index, conflict)?;
-        priority_edges_checked += validate_resolution(&priority, cert, index, conflict)?;
+        priority_edges_checked += validate_resolution(env, &priority, cert, index, conflict)?;
     }
 
     // A certificate is user-supplied, so the checker cannot assume the
@@ -1851,6 +1851,10 @@ struct PriorityGraph {
     rules: BTreeSet<String>,
     /// Declared edges, keyed by `(winner, loser)`.
     declared: BTreeMap<(String, String), Vec<PriorityEdge>>,
+    /// Environment condition templates aligned index-wise with [`declared`]:
+    /// the recorded certificate holds evaluated records, so the checker keeps
+    /// the kernel-side templates here to rebuild them.
+    templates: BTreeMap<(String, String), Vec<Vec<Expr>>>,
     /// Edges between different components, i.e. the ones that can decide a
     /// conflict. An edge inside a cycle can never decide anything.
     effective: BTreeMap<String, BTreeSet<String>>,
@@ -1864,6 +1868,7 @@ impl PriorityGraph {
             .map(|decl| decl.name.to_string())
             .collect();
         let mut declared: BTreeMap<(String, String), Vec<PriorityEdge>> = BTreeMap::new();
+        let mut templates: BTreeMap<(String, String), Vec<Vec<Expr>>> = BTreeMap::new();
         for priority in env.priorities() {
             // An order whose endpoint is not a declared rule cannot order a
             // derivation, so it is never one of the edges between two rules.
@@ -1871,8 +1876,9 @@ impl PriorityGraph {
             {
                 continue;
             }
-            insert_priority(
+            insert_declared(
                 &mut declared,
+                &mut templates,
                 PriorityEdge {
                     winner: priority.winner.to_string(),
                     loser: priority.loser.to_string(),
@@ -1882,6 +1888,7 @@ impl PriorityGraph {
                     },
                     conditions: Vec::new(),
                 },
+                priority.condition.clone(),
             );
         }
         for decl in env.rules() {
@@ -1921,8 +1928,9 @@ impl PriorityGraph {
                         }
                         PriorityClause::Prefer => (decl.name.to_string(), target_name.to_string()),
                     };
-                    insert_priority(
+                    insert_declared(
                         &mut declared,
+                        &mut templates,
                         PriorityEdge {
                             winner,
                             loser,
@@ -1933,6 +1941,7 @@ impl PriorityGraph {
                             },
                             conditions: Vec::new(),
                         },
+                        target.condition.clone(),
                     );
                 }
             }
@@ -1965,6 +1974,7 @@ impl PriorityGraph {
         Ok(PriorityGraph {
             rules,
             declared,
+            templates,
             effective,
         })
     }
@@ -1981,6 +1991,29 @@ impl PriorityGraph {
             && winners
                 .iter()
                 .all(|winner| losers.iter().all(|loser| self.is_effective(winner, loser)))
+    }
+
+    /// The environment condition templates for the declaration matching a
+    /// recorded edge, aligned with the declaration that the declaration
+    /// consistency check already confirmed identical.
+    fn templates_for(&self, edge: &PriorityEdge) -> Option<&[Expr]> {
+        let declarations = self.declared.get(&(edge.winner.clone(), edge.loser.clone()))?;
+        let template_lists = self.templates.get(&(edge.winner.clone(), edge.loser.clone()))?;
+        declarations
+            .iter()
+            .position(|declared| same_declaration(declared, edge))
+            .map(|index| template_lists[index].as_slice())
+    }
+
+    /// Whether the environment declares the same order as this recorded edge,
+    /// ignoring the evaluated condition records.
+    fn declaration_matches(&self, edge: &PriorityEdge) -> bool {
+        self.declared
+            .get(&(edge.winner.clone(), edge.loser.clone()))
+            .map(|declarations| {
+                declarations.iter().any(|declared| same_declaration(declared, edge))
+            })
+            .unwrap_or(false)
     }
 
     /// Every declared edge between the two sides in either direction.
@@ -2000,14 +2033,15 @@ impl PriorityGraph {
     }
 }
 
-fn insert_priority(
+fn insert_declared(
     declared: &mut BTreeMap<(String, String), Vec<PriorityEdge>>,
+    templates: &mut BTreeMap<(String, String), Vec<Vec<Expr>>>,
     edge: PriorityEdge,
+    condition_templates: Vec<Expr>,
 ) {
-    declared
-        .entry((edge.winner.clone(), edge.loser.clone()))
-        .or_default()
-        .push(edge);
+    let key = (edge.winner.clone(), edge.loser.clone());
+    declared.entry(key.clone()).or_default().push(edge);
+    templates.entry(key).or_default().push(condition_templates);
 }
 
 fn clause_label(clause: PriorityClause) -> &'static str {
@@ -4773,6 +4807,7 @@ fn validate_provenance(
 /// writes follow that matrix; a hand-edited certificate that claims otherwise
 /// is rejected here rather than read as a legal adjudication.
 fn validate_resolution(
+    env: &Env,
     priority: &PriorityGraph,
     cert: &Certificate,
     index: usize,
@@ -4839,10 +4874,7 @@ fn validate_resolution(
                             edge.winner, edge.loser
                         )));
                     }
-                    let declared = priority
-                        .declared
-                        .get(&(edge.winner.clone(), edge.loser.clone()))
-                        .is_some_and(|declared| declared.contains(edge));
+                    let declared = priority.declaration_matches(edge);
                     if !declared {
                         return Err(fail(format!(
                             "环境中没有与记录完全相同的优先声明「{} over {}」：\
@@ -4856,6 +4888,13 @@ fn validate_resolution(
                             edge.winner, edge.loser
                         )));
                     }
+                    let templates = priority.templates_for(edge).ok_or_else(|| {
+                        fail(format!(
+                            "优先边「{} over {}」在环境中找不到对应的声明条件模板",
+                            edge.winner, edge.loser
+                        ))
+                    })?;
+                    validate_edge_conditions(env, cert, conflict, *winner, edge, templates)?;
                 }
                 for winner_rule in winners {
                     for loser_rule in losers {
@@ -5054,10 +5093,6 @@ fn validate_resolution(
             }
             UnresolvedReason::ConditionFailed { declared }
             | UnresolvedReason::ConditionUndecided { declared } => {
-                // TODO(M3-5b): per-pair condition recomputation. For now the
-                // declared-edge multiset is checked the same way as an unusable
-                // priority; the condition records themselves are rechecked in a
-                // follow-up step.
                 if declared.is_empty() {
                     return Err(fail("记录为条件未决却没有任何相关优先边".to_owned()));
                 }
@@ -5068,6 +5103,25 @@ fn validate_resolution(
                     return Err(fail(
                         "记录的优先边与环境中两侧之间的全部声明不一致：漏列、多列或出处不符"
                             .to_owned(),
+                    ));
+                }
+                for edge in declared {
+                    let winner_side = if left.iter().any(|rule| rule == &edge.winner) {
+                        Side::Left
+                    } else {
+                        Side::Right
+                    };
+                    let templates = priority.templates_for(edge).ok_or_else(|| {
+                        fail(format!(
+                            "优先边「{} over {}」在环境中找不到对应的声明条件模板",
+                            edge.winner, edge.loser
+                        ))
+                    })?;
+                    validate_edge_conditions(env, cert, conflict, winner_side, edge, templates)?;
+                }
+                if priority.beats(&left, &right) || priority.beats(&right, &left) {
+                    return Err(fail(
+                        "按环境重算，一侧已能完整覆盖另一侧，应判为已裁决".to_owned(),
                     ));
                 }
                 Ok(declared.len())
@@ -5130,6 +5184,165 @@ fn rule_side(
     Ok(rules.clone())
 }
 
+/// Locate the recorded rule-application witness that derives `proposition`
+/// with `rule`, and return its parameter bindings. The checker only reads
+/// nodes the certificate already records; it does not re-run the reasoner or
+/// fall back to a main witness.
+fn side_witness_bindings(
+    env: &Env,
+    cert: &Certificate,
+    proposition: &CertExpr,
+    rule: &str,
+) -> Result<Vec<(String, Expr)>, String> {
+    let prop = Expr::from(proposition);
+    let mut found: Option<Vec<(String, Expr)>> = None;
+    for node in &cert.nodes {
+        let Node::RuleApplication {
+            rule: node_rule,
+            bindings,
+            ..
+        } = node
+        else {
+            continue;
+        };
+        if node_rule != rule {
+            continue;
+        }
+        let Some(conclusion) = node_prop(cert, node) else {
+            continue;
+        };
+        let same = convertible(env, &Ctx::new(), &prop, &Expr::from(conclusion))
+            .map_err(|error| format!("无法判定两侧结论是否等价：{error}"))?;
+        if !same {
+            continue;
+        }
+        let values = bindings
+            .iter()
+            .map(|binding| (binding.parameter.clone(), Expr::from(&binding.value)))
+            .collect();
+        found = Some(values);
+    }
+    found.ok_or_else(|| {
+        format!(
+            "定位不到规则 `{rule}` 在结论「{}」下的见证节点：无法复核实例条件绑定",
+            print_expr(&prop)
+        )
+    })
+}
+
+/// Substitute the closed bindings of the two witnesses into an edge condition
+/// template, mirroring the reasoner's closure: `w.<p>` takes the winner
+/// bindings, `l.<q>` the loser bindings. A placeholder left open survives.
+fn close_condition(
+    pattern: &Expr,
+    winner: &[(String, Expr)],
+    loser: &[(String, Expr)],
+) -> Expr {
+    match pattern {
+        Expr::Const(name) => {
+            if let Some(rest) = name.strip_prefix("w.") {
+                winner
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| key == rest)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_else(|| pattern.clone())
+            } else if let Some(rest) = name.strip_prefix("l.") {
+                loser
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| key == rest)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_else(|| pattern.clone())
+            } else {
+                pattern.clone()
+            }
+        }
+        Expr::App { func, arg } => Expr::App {
+            func: Box::new(close_condition(func, winner, loser)),
+            arg: Box::new(close_condition(arg, winner, loser)),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Recheck one recorded priority edge's condition records against the
+/// environment declaration and the cited witness bindings. The recorded
+/// boolean is never trusted: the checker closes the template with the two
+/// sides' bindings and evaluates the comparison itself.
+fn validate_edge_conditions(
+    env: &Env,
+    cert: &Certificate,
+    conflict: &Conflict,
+    winner_side: Side,
+    edge: &PriorityEdge,
+    templates: &[Expr],
+) -> Result<(), CheckError> {
+    let fail = |message: String| CheckError { node: None, message };
+    if templates.is_empty() && !edge.conditions.is_empty() {
+        return Err(fail(format!(
+            "环境中「{} over {}」是无条件边，证书却记录了条件记录",
+            edge.winner, edge.loser
+        )));
+    }
+    if !templates.is_empty() && edge.conditions.is_empty() {
+        return Err(fail(format!(
+            "环境中「{} over {}」声明了实例条件，证书漏记条件记录",
+            edge.winner, edge.loser
+        )));
+    }
+    if templates.len() != edge.conditions.len() {
+        return Err(fail(format!(
+            "条件条数不符：环境声明 {} 条，证书记录 {} 条",
+            templates.len(),
+            edge.conditions.len()
+        )));
+    }
+    let (winner_prop, loser_prop) = match winner_side {
+        Side::Left => (&conflict.left, &conflict.right),
+        Side::Right => (&conflict.right, &conflict.left),
+    };
+    let winner_bindings =
+        side_witness_bindings(env, cert, winner_prop, &edge.winner).map_err(fail)?;
+    let loser_bindings =
+        side_witness_bindings(env, cert, loser_prop, &edge.loser).map_err(fail)?;
+    for (index, (record, template)) in edge.conditions.iter().zip(templates).enumerate() {
+        let position = index + 1;
+        if expression_key(&Expr::from(&record.template)) != expression_key(template) {
+            return Err(fail(format!(
+                "第 {position} 条条件的声明形式与环境规则声明不一致",
+            )));
+        }
+        let expected_instance = close_condition(template, &winner_bindings, &loser_bindings);
+        if expression_key(&Expr::from(&record.instance)) != expression_key(&expected_instance) {
+            return Err(fail(format!(
+                "第 {position} 条条件按两侧绑定得到的形态与证书记录不一致",
+            )));
+        }
+        let evaluated = evaluate_arithmetic(env, &expected_instance).map_err(|error| {
+            fail(format!("第 {position} 条条件无法重算：{error}"))
+        })?;
+        let expected = std_deduce_kernel::builtin::truth_value(&evaluated);
+        let recorded = record.holds.as_ref().copied();
+        if recorded != expected {
+            return Err(fail(format!(
+                "第 {position} 条条件记录的真值与重算结果不一致（记录 {}，重算 {}）",
+                match recorded {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => "null",
+                },
+                match expected {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => "null",
+                }
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Compare two lists of priority edges as multisets, independent of order.
 ///
 /// The full serialized edge is the comparison key, so the declaring module or
@@ -5145,11 +5358,20 @@ fn same_edge_multiset(expected: &[PriorityEdge], actual: &[PriorityEdge]) -> Res
     Ok(expected == actual)
 }
 
+/// Whether two edges declare the same order: direction, declaring module or
+/// rule, clause and sources must match. The evaluated condition records are
+/// not part of declaration identity; they are rechecked per record.
+fn same_declaration(a: &PriorityEdge, b: &PriorityEdge) -> bool {
+    a.winner == b.winner && a.loser == b.loser && a.origin == b.origin
+}
+
 fn canonical_edges(edges: &[PriorityEdge]) -> Result<Vec<String>, String> {
     edges
         .iter()
         .map(|edge| {
-            serde_json::to_string(edge)
+            let mut declaration = edge.clone();
+            declaration.conditions = Vec::new();
+            serde_json::to_string(&declaration)
                 .map_err(|error| format!("优先边无法序列化，不能比较：{error}"))
         })
         .collect()
