@@ -5084,13 +5084,7 @@ fn validate_resolution(
                             .to_owned(),
                     ));
                 }
-                let left_covers =
-                    side_covered(env, cert, conflict, Side::Left, &left, &right, priority)
-                        .map_err(fail)?;
-                let right_covers =
-                    side_covered(env, cert, conflict, Side::Right, &right, &left, priority)
-                        .map_err(fail)?;
-                if left_covers || right_covers {
+                if priority.beats(&left, &right) || priority.beats(&right, &left) {
                     return Err(fail(
                         "按环境重算，一侧已能完整覆盖另一侧，应判为已裁决".to_owned(),
                     ));
