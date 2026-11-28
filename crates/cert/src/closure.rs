@@ -325,6 +325,15 @@ fn count_nodes(expression: &Expr, nodes: &mut usize) -> bool {
         Expr::Lam { domain, body, .. } => count_nodes(domain, nodes) && count_nodes(body, nodes),
         Expr::App { func, arg } => count_nodes(func, nodes) && count_nodes(arg, nodes),
         Expr::Let { value, body, .. } => count_nodes(value, nodes) && count_nodes(body, nodes),
+        Expr::Sum { left, right } => count_nodes(left, nodes) && count_nodes(right, nodes),
+        Expr::Sigma { domain, body, .. } => count_nodes(domain, nodes) && count_nodes(body, nodes),
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            count_nodes(value, nodes)
+        }
+        Expr::Case { sum, left, right } => {
+            count_nodes(sum, nodes) && count_nodes(left, nodes) && count_nodes(right, nodes)
+        }
+        Expr::Pair(first, second) => count_nodes(first, nodes) && count_nodes(second, nodes),
     }
 }
 
@@ -404,6 +413,28 @@ fn saturate_expression(expression: &Expr, fresh: &mut usize) -> Expr {
             value: Box::new(saturate_expression(value, fresh)),
             body: Box::new(saturate_expression(body, fresh)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(saturate_expression(left, fresh)),
+            right: Box::new(saturate_expression(right, fresh)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(saturate_expression(domain, fresh)),
+            body: Box::new(saturate_expression(body, fresh)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(saturate_expression(value, fresh))),
+        Expr::Inr(value) => Expr::Inr(Box::new(saturate_expression(value, fresh))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(saturate_expression(sum, fresh)),
+            left: Box::new(saturate_expression(left, fresh)),
+            right: Box::new(saturate_expression(right, fresh)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(saturate_expression(first, fresh)),
+            Box::new(saturate_expression(second, fresh)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(saturate_expression(pair, fresh))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(saturate_expression(pair, fresh))),
         Expr::Sort(_) | Expr::Var(_) | Expr::Const(_) | Expr::Num(_) | Expr::Date(_) => {
             expression.clone()
         }
@@ -443,6 +474,26 @@ fn applied_variable_under_binder(expression: &Expr, depth: usize) -> bool {
         Expr::Let { value, body, .. } => {
             applied_variable_under_binder(value, depth)
                 || applied_variable_under_binder(body, depth + 1)
+        }
+        Expr::Sum { left, right } => {
+            applied_variable_under_binder(left, depth)
+                || applied_variable_under_binder(right, depth)
+        }
+        Expr::Sigma { domain, body, .. } => {
+            applied_variable_under_binder(domain, depth)
+                || applied_variable_under_binder(body, depth + 1)
+        }
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            applied_variable_under_binder(value, depth)
+        }
+        Expr::Case { sum, left, right } => {
+            applied_variable_under_binder(sum, depth)
+                || applied_variable_under_binder(left, depth)
+                || applied_variable_under_binder(right, depth)
+        }
+        Expr::Pair(first, second) => {
+            applied_variable_under_binder(first, depth)
+                || applied_variable_under_binder(second, depth)
         }
         Expr::Sort(_) | Expr::Var(_) | Expr::Const(_) | Expr::Num(_) | Expr::Date(_) => false,
     }
@@ -490,6 +541,27 @@ fn eta_reduce(expression: &Expr) -> Expr {
             value: Box::new(eta_reduce(value)),
             body: Box::new(eta_reduce(body)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(eta_reduce(left)),
+            right: Box::new(eta_reduce(right)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(eta_reduce(domain)),
+            body: Box::new(eta_reduce(body)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(eta_reduce(value))),
+        Expr::Inr(value) => Expr::Inr(Box::new(eta_reduce(value))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(eta_reduce(sum)),
+            left: Box::new(eta_reduce(left)),
+            right: Box::new(eta_reduce(right)),
+        },
+        Expr::Pair(first, second) => {
+            Expr::Pair(Box::new(eta_reduce(first)), Box::new(eta_reduce(second)))
+        }
+        Expr::Fst(pair) => Expr::Fst(Box::new(eta_reduce(pair))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(eta_reduce(pair))),
     }
 }
 
@@ -575,6 +647,28 @@ fn canonicalize_with(expression: &Expr, variables: &mut BTreeMap<String, String>
             value: Box::new(canonicalize_with(value, variables)),
             body: Box::new(canonicalize_with(body, variables)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(canonicalize_with(left, variables)),
+            right: Box::new(canonicalize_with(right, variables)),
+        },
+        Expr::Sigma { domain, body, .. } => Expr::Sigma {
+            name: None,
+            domain: Box::new(canonicalize_with(domain, variables)),
+            body: Box::new(canonicalize_with(body, variables)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(canonicalize_with(value, variables))),
+        Expr::Inr(value) => Expr::Inr(Box::new(canonicalize_with(value, variables))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(canonicalize_with(sum, variables)),
+            left: Box::new(canonicalize_with(left, variables)),
+            right: Box::new(canonicalize_with(right, variables)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(canonicalize_with(first, variables)),
+            Box::new(canonicalize_with(second, variables)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(canonicalize_with(pair, variables))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(canonicalize_with(pair, variables))),
     }
 }
 
@@ -739,6 +833,26 @@ fn collect_subterms(expression: &Expr, root: bool, out: &mut Vec<Expr>) {
             collect_subterms(value, false, out);
             collect_subterms(body, false, out);
         }
+        Expr::Sum { left, right } => {
+            collect_subterms(left, false, out);
+            collect_subterms(right, false, out);
+        }
+        Expr::Sigma { domain, body, .. } => {
+            collect_subterms(domain, false, out);
+            collect_subterms(body, false, out);
+        }
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            collect_subterms(value, false, out)
+        }
+        Expr::Case { sum, left, right } => {
+            collect_subterms(sum, false, out);
+            collect_subterms(left, false, out);
+            collect_subterms(right, false, out);
+        }
+        Expr::Pair(first, second) => {
+            collect_subterms(first, false, out);
+            collect_subterms(second, false, out);
+        }
     }
 }
 
@@ -889,6 +1003,23 @@ fn mentions_variable(expression: &Expr, variable: &str) -> bool {
         Expr::Let { value, body, .. } => {
             mentions_variable(value, variable) || mentions_variable(body, variable)
         }
+        Expr::Sum { left, right } => {
+            mentions_variable(left, variable) || mentions_variable(right, variable)
+        }
+        Expr::Sigma { domain, body, .. } => {
+            mentions_variable(domain, variable) || mentions_variable(body, variable)
+        }
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            mentions_variable(value, variable)
+        }
+        Expr::Case { sum, left, right } => {
+            mentions_variable(sum, variable)
+                || mentions_variable(left, variable)
+                || mentions_variable(right, variable)
+        }
+        Expr::Pair(first, second) => {
+            mentions_variable(first, variable) || mentions_variable(second, variable)
+        }
     }
 }
 
@@ -926,6 +1057,28 @@ fn substitute(pattern: &Expr, binding: &BTreeMap<String, Expr>) -> Expr {
             value: Box::new(substitute(value, binding)),
             body: Box::new(substitute(body, binding)),
         },
+        Expr::Sum { left, right } => Expr::Sum {
+            left: Box::new(substitute(left, binding)),
+            right: Box::new(substitute(right, binding)),
+        },
+        Expr::Sigma { name, domain, body } => Expr::Sigma {
+            name: name.clone(),
+            domain: Box::new(substitute(domain, binding)),
+            body: Box::new(substitute(body, binding)),
+        },
+        Expr::Inl(value) => Expr::Inl(Box::new(substitute(value, binding))),
+        Expr::Inr(value) => Expr::Inr(Box::new(substitute(value, binding))),
+        Expr::Case { sum, left, right } => Expr::Case {
+            sum: Box::new(substitute(sum, binding)),
+            left: Box::new(substitute(left, binding)),
+            right: Box::new(substitute(right, binding)),
+        },
+        Expr::Pair(first, second) => Expr::Pair(
+            Box::new(substitute(first, binding)),
+            Box::new(substitute(second, binding)),
+        ),
+        Expr::Fst(pair) => Expr::Fst(Box::new(substitute(pair, binding))),
+        Expr::Snd(pair) => Expr::Snd(Box::new(substitute(pair, binding))),
     }
 }
 
@@ -944,5 +1097,14 @@ fn mentions_pattern(expression: &Expr) -> bool {
         Expr::Lam { domain, body, .. } => mentions_pattern(domain) || mentions_pattern(body),
         Expr::App { func, arg } => mentions_pattern(func) || mentions_pattern(arg),
         Expr::Let { value, body, .. } => mentions_pattern(value) || mentions_pattern(body),
+        Expr::Sum { left, right } => mentions_pattern(left) || mentions_pattern(right),
+        Expr::Sigma { domain, body, .. } => mentions_pattern(domain) || mentions_pattern(body),
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            mentions_pattern(value)
+        }
+        Expr::Case { sum, left, right } => {
+            mentions_pattern(sum) || mentions_pattern(left) || mentions_pattern(right)
+        }
+        Expr::Pair(first, second) => mentions_pattern(first) || mentions_pattern(second),
     }
 }

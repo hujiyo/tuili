@@ -4525,6 +4525,26 @@ fn expr_consts<'a>(expr: &'a Expr, out: &mut Vec<&'a str>) {
             expr_consts(value, out);
             expr_consts(body, out);
         }
+        Expr::Sum { left, right } => {
+            expr_consts(left, out);
+            expr_consts(right, out);
+        }
+        Expr::Sigma { domain, body, .. } => {
+            expr_consts(domain, out);
+            expr_consts(body, out);
+        }
+        Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+            expr_consts(value, out);
+        }
+        Expr::Case { sum, left, right } => {
+            expr_consts(sum, out);
+            expr_consts(left, out);
+            expr_consts(right, out);
+        }
+        Expr::Pair(first, second) => {
+            expr_consts(first, out);
+            expr_consts(second, out);
+        }
     }
 }
 

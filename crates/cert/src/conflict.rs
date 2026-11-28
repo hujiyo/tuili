@@ -171,6 +171,15 @@ pub fn within_term_limit(expression: &Expr) -> bool {
             Expr::Lam { domain, body, .. } => count(domain, nodes) && count(body, nodes),
             Expr::App { func, arg } => count(func, nodes) && count(arg, nodes),
             Expr::Let { value, body, .. } => count(value, nodes) && count(body, nodes),
+            Expr::Sum { left, right } => count(left, nodes) && count(right, nodes),
+            Expr::Sigma { domain, body, .. } => count(domain, nodes) && count(body, nodes),
+            Expr::Inl(value) | Expr::Inr(value) | Expr::Fst(value) | Expr::Snd(value) => {
+                count(value, nodes)
+            }
+            Expr::Case { sum, left, right } => {
+                count(sum, nodes) && count(left, nodes) && count(right, nodes)
+            }
+            Expr::Pair(first, second) => count(first, nodes) && count(second, nodes),
         }
     }
     count(expression, &mut 0)

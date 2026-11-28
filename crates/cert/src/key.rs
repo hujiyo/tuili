@@ -91,6 +91,56 @@ fn write_expression(expression: &Expr, out: &mut String) {
             write_expression(body, out);
             out.push(')');
         }
+        Expr::Sum { left, right } => {
+            out.push('+');
+            out.push('(');
+            write_expression(left, out);
+            out.push('|');
+            write_expression(right, out);
+            out.push(')');
+        }
+        Expr::Sigma { domain, body, .. } => {
+            out.push('#');
+            out.push('(');
+            write_expression(domain, out);
+            out.push('|');
+            write_expression(body, out);
+            out.push(')');
+        }
+        Expr::Inl(value) => {
+            out.push('[');
+            write_expression(value, out);
+        }
+        Expr::Inr(value) => {
+            out.push(']');
+            write_expression(value, out);
+        }
+        Expr::Case { sum, left, right } => {
+            out.push('?');
+            out.push('(');
+            write_expression(sum, out);
+            out.push('|');
+            write_expression(left, out);
+            out.push('|');
+            write_expression(right, out);
+            out.push(')');
+        }
+        Expr::Pair(first, second) => {
+            out.push(',');
+            out.push('(');
+            write_expression(first, out);
+            out.push('|');
+            write_expression(second, out);
+            out.push(')');
+        }
+        Expr::Fst(pair) => {
+            out.push('<');
+            write_expression(pair, out);
+        }
+        Expr::Snd(pair) => {
+            out.push('>');
+            write_expression(pair, out);
+        }
     }
 }
 

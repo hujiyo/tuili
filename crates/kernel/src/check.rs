@@ -90,12 +90,126 @@ pub fn infer(env: &Env, ctx: &Ctx, e: &Expr) -> Result<Expr> {
             inner.push(None, v_ty);
             infer(env, &inner, body)
         }
+        Expr::Sum { left, right } => {
+            let l = infer_sort(env, ctx, left)?;
+            let r = infer_sort(env, ctx, right)?;
+            // Like a Pi, a sum of two propositions is itself a proposition
+            // (Prop stays impredicative); above Prop the hierarchy is
+            // predicative again.
+            Ok(Expr::Sort(if l == 0 && r == 0 { 0 } else { l.max(r) }))
+        }
+        Expr::Sigma { name, domain, body } => {
+            let d = infer_sort(env, ctx, domain)?;
+            let mut inner = ctx.clone();
+            inner.push(name.clone(), domain.as_ref().clone());
+            let b = infer_sort(env, &inner, body)?;
+            Ok(Expr::Sort(if d == 0 && b == 0 { 0 } else { d.max(b) }))
+        }
+        Expr::Inl(_) | Expr::Inr(_) => Err(Error::other(
+            "`inl` / `inr` 必须写在和类型 `Sum A B` 之下接受检查：内核无法从分支值推断另一侧的类型",
+        )),
+        Expr::Pair(_, _) => Err(Error::other(
+            "`(a, b)` 必须写在二元组类型 `Sigma A B` 之下接受检查：内核无法从分量推断依赖体",
+        )),
+        Expr::Case { sum, left, right } => {
+            // The branch lambdas fix the two sum sides and the shared result
+            // type; the scrutinee is then checked against `Sum A B` instead of
+            // being inferred, so an injected `inl`/`inr` needs no annotation.
+            let l_ty = whnf(env, &infer(env, ctx, left)?)?;
+            let r_ty = whnf(env, &infer(env, ctx, right)?)?;
+            let (a, b, c1, c2) = match (&l_ty, &r_ty) {
+                (
+                    Expr::Pi {
+                        domain: dl,
+                        codomain: c1,
+                        ..
+                    },
+                    Expr::Pi {
+                        domain: dr,
+                        codomain: c2,
+                        ..
+                    },
+                ) => (
+                    dl.as_ref().clone(),
+                    dr.as_ref().clone(),
+                    c1.as_ref().clone(),
+                    c2.as_ref().clone(),
+                ),
+                _ => {
+                    return Err(Error::other(
+                        "`case` 的两个分支必须是函数（`fun x => …`），分别接收和类型两侧的分量",
+                    ))
+                }
+            };
+            check(env, ctx, sum, &Expr::sum(a, b))?;
+            if !convertible(env, ctx, &c1, &c2)? {
+                return Err(Error::TypeMismatch {
+                    expected: c1.clone(),
+                    actual: c2,
+                });
+            }
+            Ok(c1)
+        }
+        Expr::Fst(pair) => {
+            let ty = whnf(env, &infer(env, ctx, pair)?)?;
+            let Expr::Sigma { domain, .. } = ty else {
+                return Err(Error::NotASigma(ty));
+            };
+            Ok(domain.as_ref().clone())
+        }
+        Expr::Snd(pair) => {
+            let ty = whnf(env, &infer(env, ctx, pair)?)?;
+            let Expr::Sigma { body, .. } = ty else {
+                return Err(Error::NotASigma(ty));
+            };
+            Ok(instantiate(&body, &Expr::fst(pair.as_ref().clone())))
+        }
     }
 }
 
 /// Check `e : ty`.
 pub fn check(env: &Env, ctx: &Ctx, e: &Expr, ty: &Expr) -> Result<()> {
     match e {
+        Expr::Inl(value) => {
+            let target = whnf(env, ty)?;
+            let Expr::Sum { left, .. } = target else {
+                let inferred = infer(env, ctx, e)?;
+                return Err(Error::TypeMismatch {
+                    expected: target,
+                    actual: inferred,
+                });
+            };
+            check(env, ctx, value, &left)
+        }
+        Expr::Inr(value) => {
+            let target = whnf(env, ty)?;
+            let Expr::Sum { right, .. } = target else {
+                let inferred = infer(env, ctx, e)?;
+                return Err(Error::TypeMismatch {
+                    expected: target,
+                    actual: inferred,
+                });
+            };
+            check(env, ctx, value, &right)
+        }
+        Expr::Pair(first, second) => {
+            let target = whnf(env, ty)?;
+            let Expr::Sigma {
+                name: _,
+                domain,
+                body,
+            } = target
+            else {
+                let inferred = infer(env, ctx, e)?;
+                return Err(Error::TypeMismatch {
+                    expected: target,
+                    actual: inferred,
+                });
+            };
+            check(env, ctx, first, &domain)?;
+            let body_inst = instantiate(&body, first);
+            check(env, ctx, second, &body_inst)
+        }
         Expr::Lam { name, domain, body } => {
             let ty = whnf(env, ty)?;
             let Expr::Pi {

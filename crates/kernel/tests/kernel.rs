@@ -1161,3 +1161,274 @@ fn revision_groups_are_keyed_by_scope_and_identifier() {
     );
     assert_ne!(groups[2].0, groups[3].0);
 }
+
+// ---------- Sum / Sigma（M3-4b 内核半） ----------
+
+fn insert_decl(env: &mut Env, n: &str, kind: DeclKind, ty: Expr, ctx: &Ctx) {
+    env.insert(
+        Decl {
+            name: name(n),
+            kind,
+            ty,
+            sources: vec![],
+            scope: Default::default(),
+            occurred_at: None,
+            occurred_in: None,
+            index: 0,
+        },
+        ctx,
+    )
+    .unwrap();
+}
+
+/// `P, Q, R : Prop`；`p : P`、`q : Q`、`r : R`；`H : P → Prop`、`hp : H p`。
+fn sum_sigma_env() -> Env {
+    let mut env = Env::new();
+    let ctx = Ctx::new();
+    insert_decl(&mut env, "P", DeclKind::Pred, Expr::Sort(0), &ctx);
+    insert_decl(&mut env, "Q", DeclKind::Pred, Expr::Sort(0), &ctx);
+    insert_decl(&mut env, "R", DeclKind::Pred, Expr::Sort(0), &ctx);
+    insert_decl(
+        &mut env,
+        "H",
+        DeclKind::Pred,
+        Expr::pi(c("P"), Expr::Sort(0)),
+        &ctx,
+    );
+    insert_decl(
+        &mut env,
+        "p",
+        DeclKind::Fact {
+            identity: FactIdentity::Verified,
+        },
+        c("P"),
+        &ctx,
+    );
+    insert_decl(
+        &mut env,
+        "q",
+        DeclKind::Fact {
+            identity: FactIdentity::Verified,
+        },
+        c("Q"),
+        &ctx,
+    );
+    insert_decl(
+        &mut env,
+        "r",
+        DeclKind::Fact {
+            identity: FactIdentity::Verified,
+        },
+        c("R"),
+        &ctx,
+    );
+    insert_decl(
+        &mut env,
+        "hp",
+        DeclKind::Fact {
+            identity: FactIdentity::Verified,
+        },
+        Expr::app(c("H"), c("p")),
+        &ctx,
+    );
+    env
+}
+
+#[test]
+fn sum_intro_checks_against_its_branch() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    let sum_ty = Expr::sum(c("P"), c("Q"));
+    assert_eq!(check::infer(&env, &ctx, &sum_ty).unwrap(), Expr::Sort(0));
+    check::check(&env, &ctx, &Expr::inl(c("p")), &sum_ty).unwrap();
+    check::check(&env, &ctx, &Expr::inr(c("q")), &sum_ty).unwrap();
+}
+
+#[test]
+fn case_eliminates_sum_and_beta_reduces() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    // 左分支取回自身证明，右分支回退到常量 `p`，两枝结论同为 `P`。
+    let left = Expr::lam("x", c("P"), Expr::Var(0));
+    let right = Expr::lam("y", c("Q"), c("p"));
+
+    let on_left = Expr::case(Expr::inl(c("p")), left.clone(), right.clone());
+    check::check(&env, &ctx, &on_left, &c("P")).unwrap();
+    // β：`case (inl p) l r` 归约为 `l p`，再 β 为 `p`。
+    assert_eq!(norm::whnf(&env, &on_left).unwrap(), c("p"));
+
+    let on_right = Expr::case(Expr::inr(c("q")), left, right);
+    check::check(&env, &ctx, &on_right, &c("P")).unwrap();
+    assert_eq!(norm::whnf(&env, &on_right).unwrap(), c("p"));
+}
+
+#[test]
+fn sigma_pair_and_projections() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    let sigma = Expr::sigma("x", c("P"), Expr::app(c("H"), Expr::Var(0)));
+    let pair = Expr::pair(c("p"), c("hp"));
+    check::check(&env, &ctx, &pair, &sigma).unwrap();
+
+    // β over a literal pair is a reduction step, no typing needed.
+    assert_eq!(norm::whnf(&env, &Expr::fst(pair.clone())).unwrap(), c("p"));
+    assert_eq!(norm::whnf(&env, &Expr::snd(pair.clone())).unwrap(), c("hp"));
+
+    // Projections over a pair bound in the context recover the Sigma type.
+    let mut inner = ctx.clone();
+    inner.push(Some(name("pr")), sigma.clone());
+    let fst = Expr::fst(Expr::Var(0));
+    assert_eq!(check::infer(&env, &inner, &fst).unwrap(), c("P"));
+    let snd = Expr::snd(Expr::Var(0));
+    let expected_snd = Expr::app(c("H"), Expr::fst(Expr::Var(0)));
+    check::check(&env, &inner, &snd, &expected_snd).unwrap();
+}
+
+#[test]
+fn sum_rejects_the_other_branch() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    let sum_ty = Expr::sum(c("P"), c("Q"));
+    // `q : Q` 不能注入左侧 `P`。
+    assert!(check::check(&env, &ctx, &Expr::inl(c("q")), &sum_ty).is_err());
+}
+
+#[test]
+fn case_over_a_non_sum_is_refused() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    let left = Expr::lam("x", c("P"), c("R"));
+    let right = Expr::lam("y", c("Q"), c("R"));
+    match check::infer(&env, &ctx, &Expr::case(c("R"), left, right)) {
+        Err(Error::TypeMismatch { .. }) => {}
+        other => panic!("期望类型不匹配，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn projection_over_a_non_sigma_is_refused() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    match check::infer(&env, &ctx, &Expr::fst(c("R"))) {
+        Err(Error::NotASigma(_)) => {}
+        other => panic!("期望 NotASigma，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn sum_and_sigma_universe_rules() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    // 两个 Prop 的和仍是 Prop（Prop 直谓之上保持直谓）。
+    assert_eq!(
+        check::infer(&env, &ctx, &Expr::sum(c("P"), c("Q"))).unwrap(),
+        Expr::Sort(0)
+    );
+    let int = Expr::constant(std_deduce_kernel::builtin::INT);
+    assert_eq!(
+        check::infer(&env, &ctx, &Expr::sum(int.clone(), int)).unwrap(),
+        Expr::Sort(1)
+    );
+    assert_eq!(
+        check::infer(&env, &ctx, &Expr::sigma("x", c("P"), c("R"))).unwrap(),
+        Expr::Sort(0)
+    );
+}
+
+#[test]
+fn sum_and_sigma_conversion_is_structural() {
+    let env = sum_sigma_env();
+    let ctx = Ctx::new();
+    assert!(conv::convertible(&env, &ctx, &Expr::inl(c("p")), &Expr::inl(c("p"))).unwrap());
+    assert!(!conv::convertible(&env, &ctx, &Expr::inl(c("p")), &Expr::inr(c("q"))).unwrap());
+    assert!(conv::convertible(
+        &env,
+        &ctx,
+        &Expr::pair(c("p"), c("hp")),
+        &Expr::pair(c("p"), c("hp"))
+    )
+    .unwrap());
+}
+
+#[test]
+fn disjunction_premise_encodes_a_nested_sum() {
+    let premise = PremiseDecl {
+        name: None,
+        kind: PremiseKind::Or(vec![c("P"), c("Q"), c("R")]),
+    };
+    let ty = premise.kernel_type();
+    let expected = Expr::sum(c("P"), Expr::sum(c("Q"), c("R")));
+    assert_eq!(ty, expected);
+    assert!(std_deduce_kernel::pretty::print_expr(&ty).contains('⊎'));
+}
+
+#[test]
+fn existential_premise_encodes_a_sigma() {
+    let premise = PremiseDecl {
+        name: None,
+        kind: PremiseKind::Exists {
+            binder: name("w"),
+            domain: c("P"),
+            body: Expr::app(c("H"), Expr::Var(0)),
+        },
+    };
+    let ty = premise.kernel_type();
+    let expected = Expr::sigma("w", c("P"), Expr::app(c("H"), Expr::Var(0)));
+    assert_eq!(ty, expected);
+    assert!(std_deduce_kernel::pretty::print_expr(&ty).contains('Σ'));
+}
+
+/// 没有复合前提的规则，其内核类型必须与改动前逐字节一致：这里独立手工构造
+/// 期望类型，同时钉住结构相等与打印字符串。
+#[test]
+fn plain_rule_type_is_unchanged_snapshot() {
+    let mut env = Env::new();
+    let ctx = Ctx::new();
+    insert_decl(&mut env, "公民", DeclKind::Axiom, Expr::Sort(1), &ctx);
+    insert_decl(
+        &mut env,
+        "P",
+        DeclKind::Pred,
+        Expr::pi(c("公民"), Expr::Sort(0)),
+        &ctx,
+    );
+    insert_decl(
+        &mut env,
+        "Q",
+        DeclKind::Pred,
+        Expr::pi(c("公民"), Expr::Sort(0)),
+        &ctx,
+    );
+    let rule = RuleDecl {
+        guards: Vec::new(),
+        params: vec![(name("x"), c("公民"))],
+        premises: vec![PremiseDecl::plain(None, Expr::app(c("P"), Expr::Var(0)))],
+        conclusion: Expr::app(c("Q"), Expr::Var(1)),
+        unlesses: vec![],
+        exceptions: vec![],
+        prefers: vec![],
+        revision: None,
+        sources: vec![],
+        declared_in: None,
+        burden: None,
+        standard: None,
+        exception_burden: None,
+        exception_standard: None,
+        carry_occurrence: false,
+    };
+    let ty = std_deduce_kernel::env::rule_type(&rule);
+    let expected = Expr::forall(
+        "x",
+        c("公民"),
+        Expr::forall(
+            "_p0",
+            Expr::app(c("P"), Expr::Var(0)),
+            Expr::app(c("Q"), Expr::Var(1)),
+        ),
+    );
+    assert_eq!(ty, expected);
+    assert_eq!(
+        std_deduce_kernel::pretty::print_expr(&ty),
+        std_deduce_kernel::pretty::print_expr(&expected)
+    );
+}

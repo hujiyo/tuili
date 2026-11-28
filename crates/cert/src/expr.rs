@@ -108,19 +108,25 @@ pub enum CertExpr {
 }
 
 /// A kernel expression cannot be represented in the certificate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExprEncodeError {
     /// The de Bruijn index that does not fit in the certificate's `u32` field.
     pub index: usize,
+    /// The expression form itself has no certificate IR yet (sum / pair).
+    pub unsupported: bool,
 }
 
 impl fmt::Display for ExprEncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "de Bruijn index {} does not fit in the certificate's 32-bit index field",
-            self.index
-        )
+        if self.unsupported {
+            write!(f, "该内核表达式形式（和 / 二元组）暂不能写入证书")
+        } else {
+            write!(
+                f,
+                "de Bruijn index {} does not fit in the certificate's 32-bit index field",
+                self.index
+            )
+        }
     }
 }
 
@@ -133,7 +139,10 @@ impl TryFrom<&Expr> for CertExpr {
         Ok(match expr {
             Expr::Sort(level) => CertExpr::Sort { level: *level },
             Expr::Var(index) => CertExpr::Var {
-                index: u32::try_from(*index).map_err(|_| ExprEncodeError { index: *index })?,
+                index: u32::try_from(*index).map_err(|_| ExprEncodeError {
+                    index: *index,
+                    unsupported: false,
+                })?,
             },
             Expr::Const(name) => CertExpr::Const {
                 name: name.to_string(),
@@ -165,6 +174,17 @@ impl TryFrom<&Expr> for CertExpr {
                 value: Box::new(CertExpr::try_from(value.as_ref())?),
                 body: Box::new(CertExpr::try_from(body.as_ref())?),
             },
+            Expr::Sum { .. }
+            | Expr::Sigma { .. }
+            | Expr::Inl(_)
+            | Expr::Inr(_)
+            | Expr::Case { .. }
+            | Expr::Pair(..)
+            | Expr::Fst(_)
+            | Expr::Snd(_) => Err(ExprEncodeError {
+                index: 0,
+                unsupported: true,
+            })?,
         })
     }
 }

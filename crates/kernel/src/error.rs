@@ -16,6 +16,9 @@ pub enum Error {
     NotAFunction(Expr),
     /// Expected a sort, found something else.
     NotASort(Expr),
+    /// An `fst` / `snd` eliminator was given something that is not a
+    /// [`Expr::Sigma`] pair.
+    NotASigma(Expr),
     /// A de Bruijn index escaped its binder.
     OutOfScope { index: usize, bound: usize },
     /// A declared rule is not *well-founded*: it would let the system derive
@@ -45,6 +48,10 @@ impl fmt::Display for Error {
             }
             Error::NotAFunction(e) => write!(f, "这不是函数类型，无法应用于参数：{e}"),
             Error::NotASort(e) => write!(f, "期望一个类型（sort），得到：{e}"),
+            Error::NotASigma(e) => write!(
+                f,
+                "这不是二元组类型（Sigma），无法用 `fst`/`snd` 取分量：{e}"
+            ),
             Error::OutOfScope { index, bound } => {
                 write!(f, "变量越界：索引 {index} 超出了 {bound} 层绑定")
             }
