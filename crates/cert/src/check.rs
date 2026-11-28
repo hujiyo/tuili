@@ -1880,6 +1880,7 @@ impl PriorityGraph {
                         declared_in: priority.declared_in.to_string(),
                         sources: priority.sources.iter().map(Source::from).collect(),
                     },
+                    conditions: Vec::new(),
                 },
             );
         }
@@ -1915,7 +1916,9 @@ impl PriorityGraph {
                         });
                     }
                     let (winner, loser) = match clause {
-                        PriorityClause::DefeatedBy => (target_name.to_string(), decl.name.to_string()),
+                        PriorityClause::DefeatedBy => {
+                            (target_name.to_string(), decl.name.to_string())
+                        }
                         PriorityClause::Prefer => (decl.name.to_string(), target_name.to_string()),
                     };
                     insert_priority(
@@ -1928,6 +1931,7 @@ impl PriorityGraph {
                                 clause,
                                 rule_sources: decl.sources.iter().map(Source::from).collect(),
                             },
+                            conditions: Vec::new(),
                         },
                     );
                 }
@@ -5044,6 +5048,26 @@ fn validate_resolution(
                 if priority.beats(&left, &right) || priority.beats(&right, &left) {
                     return Err(fail(
                         "按环境重算，一侧已能完整覆盖另一侧，应判为已裁决".to_owned(),
+                    ));
+                }
+                Ok(declared.len())
+            }
+            UnresolvedReason::ConditionFailed { declared }
+            | UnresolvedReason::ConditionUndecided { declared } => {
+                // TODO(M3-5b): per-pair condition recomputation. For now the
+                // declared-edge multiset is checked the same way as an unusable
+                // priority; the condition records themselves are rechecked in a
+                // follow-up step.
+                if declared.is_empty() {
+                    return Err(fail("记录为条件未决却没有任何相关优先边".to_owned()));
+                }
+                let left = rule_side(priority, conflict, Side::Left).map_err(fail)?;
+                let right = rule_side(priority, conflict, Side::Right).map_err(fail)?;
+                let expected = priority.declared_between(&left, &right);
+                if !same_edge_multiset(&expected, declared).map_err(fail)? {
+                    return Err(fail(
+                        "记录的优先边与环境中两侧之间的全部声明不一致：漏列、多列或出处不符"
+                            .to_owned(),
                     ));
                 }
                 Ok(declared.len())

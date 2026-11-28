@@ -672,6 +672,22 @@ pub enum UnresolvedReason {
         /// sorted by [`PriorityEdge::sort_key`].
         declared: Vec<PriorityEdge>,
     },
+    /// A declared edge's instance condition evaluated to `false` for the
+    /// witness pair, so the edge is unavailable for that pair. This is kept
+    /// separate from [`UnresolvedReason::PriorityUnusable`]: the edge exists
+    /// and is not cyclic, it simply does not hold on these instances.
+    ConditionFailed {
+        /// The edges whose conditions failed for the relevant pairs.
+        declared: Vec<PriorityEdge>,
+    },
+    /// A declared edge's instance condition could not be decided: a parameter
+    /// is still open, an operand is not a literal, or the comparison cannot
+    /// reduce to a boolean. The edge is unavailable for that pair; `holds`
+    /// is recorded as explicit `null`, never as `false`.
+    ConditionUndecided {
+        /// The edges whose conditions could not be decided.
+        declared: Vec<PriorityEdge>,
+    },
 }
 
 /// The declared priority order of one environment, as computed by a
@@ -912,6 +928,41 @@ struct Instance {
     bindings: Vec<(Name, Expr)>,
 }
 
+/// One rule witness: a fired instance of `rule` together with the closed
+/// bindings the instance produced.
+///
+/// The bindings travel with the witness so a declared edge's instance
+/// condition can be evaluated per winner-witness × loser-witness pair. The
+/// certificate provenance records rule names only; the bindings are an
+/// internal resolution detail and are not serialized.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Witness {
+    /// The deriving rule's declaration name.
+    pub rule: Name,
+    /// The rule parameters and the closed values this instance bound them to.
+    pub bindings: Vec<(Name, Expr)>,
+}
+
+impl Witness {
+    /// A structural dedup key: rule name plus the bindings sorted by parameter
+    /// name. Two instances of the same rule that bind the same values are one
+    /// witness, even if their bindings were listed in a different order.
+    fn key(&self) -> String {
+        let mut pairs: Vec<(&Name, &Expr)> = self
+            .bindings
+            .iter()
+            .map(|(name, value)| (name, value))
+            .collect();
+        pairs.sort_by_key(|(name, _)| name.to_string());
+        let bindings = pairs
+            .iter()
+            .map(|(name, value)| format!("{name}={}", print_expr(value)))
+            .collect::<Vec<_>>()
+            .join(";");
+        format!("{}|{bindings}", self.rule)
+    }
+}
+
 /// How one side of a conflict is supported.
 ///
 /// The identity travels with a fact because it decides the conflict: a strict
@@ -920,7 +971,7 @@ struct Instance {
 /// means they can no longer be rebuilt.
 enum Support {
     Fact(FactIdentity),
-    Rules(Vec<Name>),
+    Rules(Vec<Witness>),
     /// Derived by instantiating the named universal fact.
     Axiom(Name),
     Interpretation(Name),
@@ -931,7 +982,9 @@ impl Support {
     fn provenance(&self) -> Provenance {
         match self {
             Support::Fact(_) => Provenance::Assumption,
-            Support::Rules(rules) => Provenance::Rules(rules.clone()),
+            Support::Rules(witnesses) => {
+                Provenance::Rules(witnesses.iter().map(|w| w.rule.clone()).collect())
+            }
             Support::Axiom(axiom) => Provenance::Axiom(axiom.clone()),
             Support::Interpretation(interpretation) => {
                 Provenance::Interpretation(interpretation.clone())
@@ -3151,7 +3204,7 @@ impl<'a> Reasoner<'a> {
                 let (kb, b) = items[j];
                 let left = self.support(ka, rule_facts, applications)?;
                 let right = self.support(kb, rule_facts, applications)?;
-                let resolution = self.resolve(&left, &right);
+                let resolution = self.resolve(&left, &right)?;
                 out.push(Conflict {
                     left: a.clone(),
                     right: b.clone(),
@@ -3195,9 +3248,16 @@ impl<'a> Reasoner<'a> {
     }
 
     /// Every rule that has an unblocked instance concluding `target`, with all
-    /// premises already in `facts`.
-    fn derivers(&self, target: &str, facts: &BTreeMap<String, Expr>) -> Result<Vec<Name>, String> {
-        let mut out = BTreeSet::new();
+    /// premises already in `facts`. Each witness keeps its closed bindings; two
+    /// instances of the same rule with the same binding values are deduplicated
+    /// by the structural [`Witness::key`], not folded by rule name alone.
+    fn derivers(
+        &self,
+        target: &str,
+        facts: &BTreeMap<String, Expr>,
+    ) -> Result<Vec<Witness>, String> {
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        let mut witnesses: Vec<Witness> = Vec::new();
         for decl in self.ordered_rules() {
             let DeclKind::Rule(rule) = &decl.kind else {
                 continue;
@@ -3226,12 +3286,19 @@ impl<'a> Reasoner<'a> {
                 {
                     continue;
                 }
-                if inst.premise_keys.iter().all(|pk| facts.contains_key(pk)) {
-                    out.insert(decl.name.clone());
+                if !inst.premise_keys.iter().all(|pk| facts.contains_key(pk)) {
+                    continue;
+                }
+                let witness = Witness {
+                    rule: decl.name.clone(),
+                    bindings: inst.bindings.clone(),
+                };
+                if out.insert(witness.key()) {
+                    witnesses.push(witness);
                 }
             }
         }
-        Ok(out.into_iter().collect())
+        Ok(witnesses)
     }
 
     /// Decide a conflict from the support on each side.
@@ -3247,53 +3314,53 @@ impl<'a> Reasoner<'a> {
     /// that is not part of a cycle, and the other side is not covered in
     /// return. Priorities are not transitive and are never guessed: anything
     /// else is unresolved, with the reason.
-    fn resolve(&self, left: &Support, right: &Support) -> Resolution {
+    fn resolve(&self, left: &Support, right: &Support) -> Result<Resolution, String> {
         match (left, right) {
             (Support::Fact(left), Support::Fact(right)) => {
                 match (left.is_strict(), right.is_strict()) {
-                    (true, false) => Resolution::Defeated {
+                    (true, false) => Ok(Resolution::Defeated {
                         winner: Side::Left,
                         basis: ResolutionBasis::Assumption,
-                    },
-                    (false, true) => Resolution::Defeated {
+                    }),
+                    (false, true) => Ok(Resolution::Defeated {
                         winner: Side::Right,
                         basis: ResolutionBasis::Assumption,
-                    },
-                    _ => Resolution::Unresolved {
+                    }),
+                    _ => Ok(Resolution::Unresolved {
                         reason: UnresolvedReason::ConflictingAssumptions,
-                    },
+                    }),
                 }
             }
             (Support::Fact(identity), Support::Rules(_))
             | (Support::Fact(identity), Support::Axiom(_))
             | (Support::Fact(identity), Support::Interpretation(_)) => {
                 if identity.is_strict() {
-                    Resolution::Defeated {
+                    Ok(Resolution::Defeated {
                         winner: Side::Left,
                         basis: ResolutionBasis::Assumption,
-                    }
+                    })
                 } else {
-                    Resolution::Unresolved {
+                    Ok(Resolution::Unresolved {
                         reason: UnresolvedReason::NonStrictFact {
                             identity: *identity,
                         },
-                    }
+                    })
                 }
             }
             (Support::Rules(_), Support::Fact(identity))
             | (Support::Axiom(_), Support::Fact(identity))
             | (Support::Interpretation(_), Support::Fact(identity)) => {
                 if identity.is_strict() {
-                    Resolution::Defeated {
+                    Ok(Resolution::Defeated {
                         winner: Side::Right,
                         basis: ResolutionBasis::Assumption,
-                    }
+                    })
                 } else {
-                    Resolution::Unresolved {
+                    Ok(Resolution::Unresolved {
                         reason: UnresolvedReason::NonStrictFact {
                             identity: *identity,
                         },
-                    }
+                    })
                 }
             }
             // A priority orders rules only. A universal fact is not a rule,
@@ -3307,74 +3374,191 @@ impl<'a> Reasoner<'a> {
             | (Support::Interpretation(_), Support::Rules(_))
             | (Support::Rules(_), Support::Interpretation(_))
             | (Support::Interpretation(_), Support::Axiom(_))
-            | (Support::Axiom(_), Support::Interpretation(_)) => Resolution::Unresolved {
+            | (Support::Axiom(_), Support::Interpretation(_)) => Ok(Resolution::Unresolved {
                 reason: UnresolvedReason::NoPriority,
-            },
+            }),
             (Support::Rules(l), Support::Rules(r)) => {
                 // An empty witness list means the conclusion was derived but
                 // its witnesses can no longer be rebuilt. It must never let
                 // the other side win: the earlier "every rule on the other
                 // side" test was vacuously true for an empty side.
                 if l.is_empty() || r.is_empty() {
-                    return Resolution::Unresolved {
+                    return Ok(Resolution::Unresolved {
                         reason: UnresolvedReason::UnknownWitnesses,
-                    };
+                    });
                 }
-                let win_left = self.beats(l, r);
-                let win_right = self.beats(r, l);
+                let win_left = self.all_beats(l, r)?;
+                let win_right = self.all_beats(r, l)?;
                 match (win_left, win_right) {
-                    (true, false) => Resolution::Defeated {
+                    (true, false) => Ok(Resolution::Defeated {
                         winner: Side::Left,
                         basis: ResolutionBasis::Priority {
                             edges: self.cover(l, r),
                         },
-                    },
-                    (false, true) => Resolution::Defeated {
+                    }),
+                    (false, true) => Ok(Resolution::Defeated {
                         winner: Side::Right,
                         basis: ResolutionBasis::Priority {
                             edges: self.cover(r, l),
                         },
-                    },
+                    }),
                     _ => {
                         let declared = self.declared_between(l, r);
-                        if declared.is_empty() {
-                            Resolution::Unresolved {
-                                reason: UnresolvedReason::NoPriority,
-                            }
-                        } else {
-                            Resolution::Unresolved {
-                                reason: UnresolvedReason::PriorityUnusable { declared },
-                            }
-                        }
+                        let reason = self.classify_unusable(l, r, declared)?;
+                        Ok(Resolution::Unresolved { reason })
                     }
                 }
             }
         }
     }
 
-    /// Does every rule of `winners` beat every rule of `losers` through an
-    /// effective (non-cyclic) declared priority edge?
-    fn beats(&self, winners: &[Name], losers: &[Name]) -> bool {
-        !winners.is_empty()
-            && !losers.is_empty()
-            && winners.iter().all(|winner| {
-                losers.iter().all(|loser| {
-                    self.effective
-                        .get(winner)
-                        .is_some_and(|beaten| beaten.contains(loser))
-                })
-            })
+    /// Classify why declared edges between two rule sides fail to decide the
+    /// conflict. A condition that came back `false` yields
+    /// [`UnresolvedReason::ConditionFailed`]; one that could not be decided
+    /// yields [`UnresolvedReason::ConditionUndecided`]; an edge that is merely
+    /// absent, cyclic or bidirectional falls back to
+    /// [`UnresolvedReason::PriorityUnusable`].
+    fn classify_unusable(
+        &self,
+        left: &[Witness],
+        right: &[Witness],
+        declared: Vec<PriorityEdge>,
+    ) -> Result<UnresolvedReason, String> {
+        if declared.is_empty() {
+            return Ok(UnresolvedReason::NoPriority);
+        }
+        let mut failed: Vec<PriorityEdge> = Vec::new();
+        let mut undecided: Vec<PriorityEdge> = Vec::new();
+        for edge in &declared {
+            let (w_side, l_side) = if left.iter().any(|w| w.rule == edge.winner) {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            let winners: Vec<&Witness> = w_side.iter().filter(|w| w.rule == edge.winner).collect();
+            let losers: Vec<&Witness> = l_side.iter().filter(|w| w.rule == edge.loser).collect();
+            let mut edge_failed = false;
+            let mut edge_undecided = false;
+            for w in &winners {
+                for l in &losers {
+                    match self.edge_outcome(edge, w, l)? {
+                        EdgeOutcome::Failed => edge_failed = true,
+                        EdgeOutcome::Undecided => edge_undecided = true,
+                        EdgeOutcome::Covers => {}
+                    }
+                }
+            }
+            if edge_undecided {
+                undecided.push(edge.clone());
+            } else if edge_failed {
+                failed.push(edge.clone());
+            }
+        }
+        if !undecided.is_empty() {
+            return Ok(UnresolvedReason::ConditionUndecided {
+                declared: undecided,
+            });
+        }
+        if !failed.is_empty() {
+            return Ok(UnresolvedReason::ConditionFailed { declared: failed });
+        }
+        Ok(UnresolvedReason::PriorityUnusable { declared })
+    }
+
+    /// Does every witness of `winners` beat every witness of `losers` through
+    /// an effective (non-cyclic) declared priority edge whose instance
+    /// condition holds for that witness pair?
+    fn all_beats(&self, winners: &[Witness], losers: &[Witness]) -> Result<bool, String> {
+        if winners.is_empty() || losers.is_empty() {
+            return Ok(false);
+        }
+        for winner in winners {
+            for loser in losers {
+                if !self.pair_covers(winner, loser)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether one winner-witness / loser-witness pair is covered by an
+    /// effective declared edge whose condition evaluates to `true` on the
+    /// pair's closed bindings. The name-level cycle filtering still runs on
+    /// `self.effective`; the condition is evaluated here, per pair, and never
+    /// feeds back into the graph or the SCC judgement.
+    fn pair_covers(&self, winner: &Witness, loser: &Witness) -> Result<bool, String> {
+        let Some(edges) = self
+            .declared
+            .get(&(winner.rule.clone(), loser.rule.clone()))
+        else {
+            return Ok(false);
+        };
+        let effective = self
+            .effective
+            .get(&winner.rule)
+            .is_some_and(|beaten| beaten.contains(&loser.rule));
+        if !effective {
+            return Ok(false);
+        }
+        for edge in edges {
+            if self.edge_outcome(edge, winner, loser)? == EdgeOutcome::Covers {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Evaluate one edge's conjunctive condition clauses against one witness
+    /// pair.
+    ///
+    /// Arithmetic overflow and a kind mismatch (e.g. `Int` against `Date`) are
+    /// explicit errors: they abort the inference run, same as a guard that
+    /// cannot compute. An open placeholder or a non-literal operand leaves the
+    /// comparison undecided; it is never read as `false`.
+    fn edge_outcome(
+        &self,
+        edge: &PriorityEdge,
+        winner: &Witness,
+        loser: &Witness,
+    ) -> Result<EdgeOutcome, String> {
+        let mut failed = false;
+        for template in &edge.condition {
+            let instance = close_condition(template, &winner.bindings, &loser.bindings);
+            let evaluated = evaluate_arithmetic(self.env, &instance).map_err(|error| {
+                format!(
+                    "优先级条件无法计算：{error}（条件「{}」，实例「{}」）",
+                    print_expr(template),
+                    print_expr(&instance)
+                )
+            })?;
+            match std_deduce_kernel::builtin::truth_value(&evaluated) {
+                Some(true) => continue,
+                Some(false) => failed = true,
+                None => return Ok(EdgeOutcome::Undecided),
+            }
+        }
+        if edge.condition.is_empty() {
+            Ok(EdgeOutcome::Covers)
+        } else if failed {
+            Ok(EdgeOutcome::Failed)
+        } else {
+            Ok(EdgeOutcome::Covers)
+        }
     }
 
     /// Every declared edge from the winning side to the losing side, sorted by
     /// [`PriorityEdge::sort_key`]. The winner was established by
-    /// [`Reasoner::beats`], so each pair is covered; several packages may have
-    /// declared the same order.
-    fn cover(&self, winners: &[Name], losers: &[Name]) -> Vec<PriorityEdge> {
+    /// [`Reasoner::all_beats`], so each pair is covered; several packages may
+    /// have declared the same order.
+    fn cover(&self, winners: &[Witness], losers: &[Witness]) -> Vec<PriorityEdge> {
         let mut edges = Vec::new();
         for winner in winners {
             for loser in losers {
-                if let Some(declarations) = self.declared.get(&(winner.clone(), loser.clone())) {
+                if let Some(declarations) = self
+                    .declared
+                    .get(&(winner.rule.clone(), loser.rule.clone()))
+                {
                     edges.extend(declarations.iter().cloned());
                 }
             }
@@ -3390,12 +3574,14 @@ impl<'a> Reasoner<'a> {
     /// by [`PriorityEdge::sort_key`]. These are the declarations that a
     /// defeated win would have to cite, and the ones an unusable priority
     /// records.
-    fn declared_between(&self, left: &[Name], right: &[Name]) -> Vec<PriorityEdge> {
+    fn declared_between(&self, left: &[Witness], right: &[Witness]) -> Vec<PriorityEdge> {
         let mut edges = Vec::new();
         for (winners, losers) in [(left, right), (right, left)] {
             for winner in winners {
                 for loser in losers {
-                    if let Some(declarations) = self.declared.get(&(winner.clone(), loser.clone()))
+                    if let Some(declarations) = self
+                        .declared
+                        .get(&(winner.rule.clone(), loser.rule.clone()))
                     {
                         edges.extend(declarations.iter().cloned());
                     }
@@ -5693,6 +5879,55 @@ fn open_names(expression: &Expr) -> BTreeSet<Name> {
 }
 
 /// Substitute the `?x` constants of a pattern.
+/// The outcome of one declared edge's instance condition against one
+/// winner-witness × loser-witness pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EdgeOutcome {
+    /// The edge is unconditional, or every condition clause holds: it covers
+    /// the pair.
+    Covers,
+    /// A clause evaluated to `false`: the edge is unavailable for the pair.
+    Failed,
+    /// A clause could not be decided (open parameter, non-literal operand, or
+    /// a comparison that does not reduce to a boolean).
+    Undecided,
+}
+
+/// Substitute the closed bindings of the two witnesses into an edge condition
+/// template. `w.<p>` placeholders take the winner witness's bindings, `l.<q>`
+/// the loser witness's. A placeholder the bindings leave open survives as a
+/// constant, which the evaluator reads as an undecided operand.
+fn close_condition(p: &Expr, winner: &[(Name, Expr)], loser: &[(Name, Expr)]) -> Expr {
+    match p {
+        Expr::Const(n) => {
+            if let Some(rest) = n.strip_prefix("w.") {
+                let key = std_deduce_kernel::name(rest);
+                winner
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| p.clone())
+            } else if let Some(rest) = n.strip_prefix("l.") {
+                let key = std_deduce_kernel::name(rest);
+                loser
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| p.clone())
+            } else {
+                p.clone()
+            }
+        }
+        Expr::App { func, arg } => Expr::app(
+            close_condition(func, winner, loser),
+            close_condition(arg, winner, loser),
+        ),
+        other => other.clone(),
+    }
+}
+
 fn close_pattern(p: &Expr, binding: &[(Name, Expr)]) -> Expr {
     match p {
         Expr::Const(n) => match n.strip_prefix('?') {
@@ -7115,6 +7350,14 @@ pub fn certificate(
                     in_cycle
                 )
             }
+            UnresolvedReason::ConditionFailed { declared } => format!(
+                "已有 {} 条优先声明，但条件在这组实例上不成立，边不可用",
+                declared.len()
+            ),
+            UnresolvedReason::ConditionUndecided { declared } => format!(
+                "已有 {} 条优先声明，但条件无法判定（仍有开放参数或操作数非字面量），边不可用",
+                declared.len()
+            ),
         };
         open_obligations.push(std_deduce_cert::OpenObligation {
             id: format!("conflict-{index}"),
@@ -7331,6 +7574,16 @@ fn cert_resolution(resolution: &Resolution) -> std_deduce_cert::Resolution {
                         declared: declared.iter().map(cert_priority_edge).collect(),
                     }
                 }
+                UnresolvedReason::ConditionFailed { declared } => {
+                    std_deduce_cert::UnresolvedReason::ConditionFailed {
+                        declared: declared.iter().map(cert_priority_edge).collect(),
+                    }
+                }
+                UnresolvedReason::ConditionUndecided { declared } => {
+                    std_deduce_cert::UnresolvedReason::ConditionUndecided {
+                        declared: declared.iter().map(cert_priority_edge).collect(),
+                    }
+                }
             },
         },
     }
@@ -7368,6 +7621,7 @@ fn cert_priority_edge(edge: &PriorityEdge) -> std_deduce_cert::PriorityEdge {
                 rule_sources: sources.iter().map(std_deduce_cert::Source::from).collect(),
             },
         },
+        conditions: Vec::new(),
     }
 }
 
@@ -7382,19 +7636,26 @@ mod tests {
     fn an_empty_witness_never_loses_the_conflict_by_itself() {
         let env = Env::new();
         let reasoner = Reasoner::new(&env);
-        let present = vec![std_deduce_kernel::name("r")];
-        let empty: Vec<Name> = Vec::new();
+        let present = vec![Witness {
+            rule: std_deduce_kernel::name("r"),
+            bindings: Vec::new(),
+        }];
+        let empty: Vec<Witness> = Vec::new();
         assert_eq!(
-            reasoner.resolve(
-                &Support::Rules(empty.clone()),
-                &Support::Rules(present.clone())
-            ),
+            reasoner
+                .resolve(
+                    &Support::Rules(empty.clone()),
+                    &Support::Rules(present.clone())
+                )
+                .expect("resolve must succeed"),
             Resolution::Unresolved {
                 reason: UnresolvedReason::UnknownWitnesses,
             }
         );
         assert_eq!(
-            reasoner.resolve(&Support::Rules(present), &Support::Rules(empty)),
+            reasoner
+                .resolve(&Support::Rules(present), &Support::Rules(empty))
+                .expect("resolve must succeed"),
             Resolution::Unresolved {
                 reason: UnresolvedReason::UnknownWitnesses,
             }

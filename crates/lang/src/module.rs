@@ -643,7 +643,9 @@ impl Library {
                         }
                     }
                     let edge_condition = translate_priority_conditions(&next.env, &conditions)
-                        .map_err(|e| LoadError::new(format!("`priority {winner} over {loser}`：{e}")))?;
+                        .map_err(|e| {
+                            LoadError::new(format!("`priority {winner} over {loser}`：{e}"))
+                        })?;
                     let decl = Decl {
                         name: std_deduce_kernel::name(format!("priority:{ns}:{winner}:{loser}")),
                         kind: std_deduce_kernel::DeclKind::Priority {
@@ -970,7 +972,9 @@ impl Library {
                             }
                             crate::ast::Defeater::By(r, conds) => {
                                 let condition = translate_priority_conditions(&next.env, conds)
-                                    .map_err(|e| LoadError::new(format!("`rule {n}` 的 defeated_by：{e}")))?;
+                                    .map_err(|e| {
+                                        LoadError::new(format!("`rule {n}` 的 defeated_by：{e}"))
+                                    })?;
                                 exceptions.push(std_deduce_kernel::OrderedRule {
                                     rule: std_deduce_kernel::name(r),
                                     condition,
@@ -978,7 +982,9 @@ impl Library {
                             }
                             crate::ast::Defeater::Prefer(r, conds) => {
                                 let condition = translate_priority_conditions(&next.env, conds)
-                                    .map_err(|e| LoadError::new(format!("`rule {n}` 的 prefer：{e}")))?;
+                                    .map_err(|e| {
+                                        LoadError::new(format!("`rule {n}` 的 prefer：{e}"))
+                                    })?;
                                 prefers.push(std_deduce_kernel::OrderedRule {
                                     rule: std_deduce_kernel::name(r),
                                     condition,
@@ -1767,7 +1773,8 @@ fn translate_priority_conditions(
     env: &Env,
     conds: &[crate::ast::PriorityCondition],
 ) -> Result<Vec<Expr>, String> {
-    conds.iter()
+    conds
+        .iter()
         .map(|c| condition_term_to_expr(env, &c.term))
         .collect()
 }
@@ -1782,9 +1789,7 @@ fn condition_term_to_expr(env: &Env, term: &Term) -> Result<Expr, String> {
             condition_term_to_expr(env, f)?,
             condition_term_to_expr(env, a)?,
         )),
-        _ => Err(
-            "条件只能由比较、算术、字面量和两侧参数构成，不能是命题、量词或函数".to_string(),
-        ),
+        _ => Err("条件只能由比较、算术、字面量和两侧参数构成，不能是命题、量词或函数".to_string()),
     }
 }
 
@@ -1885,9 +1890,7 @@ fn check_priority_targets(
             let Some(target_ns) = rule.declared_in.as_deref() else {
                 return Err(format!("{what}：不能对案件文件里的规则声明优先级"));
             };
-            if Some(target_ns) != namespace
-                && !imported.iter().any(|pack| pack == target_ns)
-            {
+            if Some(target_ns) != namespace && !imported.iter().any(|pack| pack == target_ns) {
                 return Err(format!(
                     "{what}：目标规则在 `{target_ns}` 里，但本文件没有 `import {target_ns}`；\
                      跨包优先级必须显式 import 目标包"

@@ -1091,6 +1091,29 @@ pub enum ResolutionBasis {
     },
 }
 
+/// One instance condition clause of a declared priority edge.
+///
+/// Like a [`GuardRecord`], the record carries the evidence the verdict was
+/// built from:
+///
+/// * `template` — the declared comparison with its `w.<p>` / `l.<q>`
+///   placeholders, i.e. the condition that was judged;
+/// * `instance` — the same comparison after substituting the two witnesses'
+///   closed bindings, the form the kernel evaluated;
+/// * `holds` — the evaluated truth value. `null` only when the condition could
+///   not be decided (an open parameter or a non-literal operand); that state is
+///   never recorded as `false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriorityConditionRecord {
+    /// The declared comparison with the side placeholders.
+    pub template: CertExpr,
+    /// The comparison after substituting the recorded bindings.
+    pub instance: CertExpr,
+    /// The evaluated truth value, explicit `null` when undecided.
+    pub holds: Explicit<bool>,
+}
+
 /// One declared priority edge: `winner` outranks `loser`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1101,6 +1124,11 @@ pub struct PriorityEdge {
     pub loser: String,
     /// Where the declaration comes from.
     pub origin: PriorityOrigin,
+    /// Instance condition clauses, one per `when` line. Empty is the
+    /// unconditional name-level edge, and the field is omitted from the JSON
+    /// entirely so an unconditional edge keeps its existing shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<PriorityConditionRecord>,
 }
 
 impl PriorityEdge {
@@ -1191,6 +1219,22 @@ pub enum UnresolvedReason {
     /// the edges lie on a priority cycle.
     PriorityUnusable {
         /// Every declared edge between the two sides, in both directions.
+        declared: Vec<PriorityEdge>,
+    },
+    /// A declared edge's instance condition evaluated to `false` for the
+    /// witness pair, so the edge is unavailable for that pair. Kept separate
+    /// from [`UnresolvedReason::PriorityUnusable`]: the edge exists and is not
+    /// cyclic, it simply does not hold on these instances.
+    ConditionFailed {
+        /// The edges whose conditions failed for the relevant pairs.
+        declared: Vec<PriorityEdge>,
+    },
+    /// A declared edge's instance condition could not be decided: a parameter
+    /// is still open, an operand is not a literal, or the comparison cannot
+    /// reduce to a boolean. The edge is unavailable for that pair; `holds` is
+    /// recorded as explicit `null`, never as `false`.
+    ConditionUndecided {
+        /// The edges whose conditions could not be decided.
         declared: Vec<PriorityEdge>,
     },
 }

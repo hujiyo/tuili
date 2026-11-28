@@ -2191,6 +2191,37 @@ fn unresolved_text(
             }
             text
         }
+        UnresolvedReason::ConditionFailed { declared } => {
+            let mut text = "声明的优先级条件在这组实例上不成立，该边不可用。".to_owned();
+            if !declared.is_empty() {
+                text.push_str("已声明：");
+                text.push_str(
+                    &declared
+                        .iter()
+                        .map(priority_edge_text)
+                        .collect::<Vec<_>>()
+                        .join("；"),
+                );
+                text.push('。');
+            }
+            text
+        }
+        UnresolvedReason::ConditionUndecided { declared } => {
+            let mut text =
+                "声明的优先级条件无法判定（仍有开放参数或操作数非字面量），该边不可用。".to_owned();
+            if !declared.is_empty() {
+                text.push_str("已声明：");
+                text.push_str(
+                    &declared
+                        .iter()
+                        .map(priority_edge_text)
+                        .collect::<Vec<_>>()
+                        .join("；"),
+                );
+                text.push('。');
+            }
+            text
+        }
     }
 }
 

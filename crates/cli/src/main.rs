@@ -5891,6 +5891,25 @@ fn write_unresolved_reason(
                 .ok(),
             };
         }
+        UnresolvedReason::ConditionFailed { declared } => {
+            writeln!(
+                out,
+                "  原因：已声明 {} 条优先关系，但条件在这组实例上不成立，边不可用",
+                declared.len()
+            )
+            .ok();
+            writeln!(out, "    已声明：").ok();
+            for edge in declared {
+                writeln!(out, "      {}", declared_edge_line(edge)).ok();
+            }
+        }
+        UnresolvedReason::ConditionUndecided { declared } => {
+            writeln!(out, "  原因：已声明 {} 条优先关系，但条件无法判定（开放参数或操作数非字面量），边不可用", declared.len()).ok();
+            writeln!(out, "    已声明：").ok();
+            for edge in declared {
+                writeln!(out, "      {}", declared_edge_line(edge)).ok();
+            }
+        }
     }
 }
 

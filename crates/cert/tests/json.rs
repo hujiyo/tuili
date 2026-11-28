@@ -217,6 +217,7 @@ fn sample_certificate() -> Certificate {
                             declared_in: "cn.constitution".to_owned(),
                             sources: vec![source("中华人民共和国立法法", "第九十二条")],
                         },
+                        conditions: Vec::new(),
                     }],
                 },
             },
@@ -960,6 +961,7 @@ fn declaration_edge(winner: &str, loser: &str) -> PriorityEdge {
             declared_in: "cn.order".to_owned(),
             sources: vec![source("中华人民共和国立法法", "第九十二条")],
         },
+        conditions: Vec::new(),
     }
 }
 
@@ -989,6 +991,7 @@ fn every_resolution_variant_round_trips() {
                             clause: PriorityClause::Prefer,
                             rule_sources: vec![source("规则甲法", "第一条")],
                         },
+                        conditions: Vec::new(),
                     },
                     PriorityEdge {
                         winner: "规则甲".to_owned(),
@@ -998,6 +1001,7 @@ fn every_resolution_variant_round_trips() {
                             clause: PriorityClause::DefeatedBy,
                             rule_sources: vec![source("规则乙法", "第二条")],
                         },
+                        conditions: Vec::new(),
                     },
                 ],
             },
