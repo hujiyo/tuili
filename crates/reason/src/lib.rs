@@ -568,13 +568,13 @@ pub enum ResolutionBasis {
 /// closed instance after substituting the two witnesses' bindings, and the
 /// evaluated truth value (`None` when undecided, never `false` by default).
 #[derive(Debug, Clone, PartialEq)]
-struct ConditionRecord {
+pub struct ConditionRecord {
     /// The declared comparison with its `w.<p>` / `l.<q>` placeholders.
-    template: Expr,
+    pub template: Expr,
     /// The comparison closed by the cited winner/loser bindings.
-    instance: Expr,
+    pub instance: Expr,
     /// Evaluated boolean; `None` when the comparison could not be decided.
-    holds: Option<bool>,
+    pub holds: Option<bool>,
 }
 
 /// One declared priority edge: `winner` outranks `loser`.
@@ -629,6 +629,13 @@ impl PriorityEdge {
             declared_or_rule,
             clause,
         )
+    }
+
+    /// The evaluated condition records carried by this recorded edge. Empty on
+    /// declaration-side graph edges; filled only on clones placed into a
+    /// conflict's recorded basis.
+    pub fn condition_records(&self) -> &[ConditionRecord] {
+        &self.records
     }
 }
 

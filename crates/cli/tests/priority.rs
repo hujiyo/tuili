@@ -643,6 +643,9 @@ fn a_holding_instance_condition_decides_and_records_its_three_parts() {
     let out = stdout(&why);
     assert!(stderr(&why).is_empty(), "{}", stderr(&why));
     assert!(out.contains("冲突（已裁决）"), "{out}");
+    assert!(out.contains("条件模板：le l.a w.a"), "{out}");
+    assert!(out.contains("条件实例：le 3000 9000"), "{out}");
+    assert!(out.contains("条件真值：成立"), "{out}");
 
     let exported = load_and(&temp, &case, &format!(":cert {GOAL_SPECIAL}"));
     assert_exit(&exported, PROVED);

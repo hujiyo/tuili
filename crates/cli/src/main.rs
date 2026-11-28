@@ -6037,8 +6037,29 @@ fn write_reason_basis(
         std_deduce_reason::ResolutionBasis::Priority { edges } => {
             for edge in edges {
                 writeln!(out, "  依据：{}", reason_basis_edge_line(edge)).ok();
+                write_reason_condition_records(out, edge);
             }
         }
+    }
+}
+
+/// The three condition lines recorded on a decided priority edge: the declared
+/// template, the closed instance and the evaluated truth value. An undecided
+/// condition prints an explicit `null`, and a false one is worded differently
+/// from one that could not be decided.
+fn write_reason_condition_records(
+    out: &mut impl Write,
+    edge: &std_deduce_reason::PriorityEdge,
+) {
+    for record in edge.condition_records() {
+        writeln!(out, "    条件模板：{}", print_expr(&record.template)).ok();
+        writeln!(out, "    条件实例：{}", print_expr(&record.instance)).ok();
+        let verdict = match record.holds {
+            Some(true) => "成立",
+            Some(false) => "不成立",
+            None => "判不出来（null）",
+        };
+        writeln!(out, "    条件真值：{verdict}").ok();
     }
 }
 
@@ -6072,6 +6093,26 @@ fn write_certificate_basis(
         ResolutionBasis::Priority { edges } => {
             for edge in edges {
                 writeln!(out, "  依据：{}", certificate_edge_line(edge)).ok();
+                for record in &edge.conditions {
+                    writeln!(
+                        out,
+                        "    条件模板：{}",
+                        print_expr(&Expr::from(&record.template))
+                    )
+                    .ok();
+                    writeln!(
+                        out,
+                        "    条件实例：{}",
+                        print_expr(&Expr::from(&record.instance))
+                    )
+                    .ok();
+                    let verdict = match record.holds.as_ref() {
+                        Some(true) => "成立",
+                        Some(false) => "不成立",
+                        None => "判不出来（null）",
+                    };
+                    writeln!(out, "    条件真值：{verdict}").ok();
+                }
             }
         }
     }
