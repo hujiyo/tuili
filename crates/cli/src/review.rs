@@ -328,7 +328,9 @@ fn write_header(out: &mut String) {
         "- 报告范围：本案推导、缺口展开、规则声明与信任标签；不新增推导，也不是法律意见。\n",
     );
     out.push_str(
-        "- 隐私边界：命题与来源文本中的人名、地名等原样保留，本报告未做脱敏（脱敏尚未实现）。\n",
+        "- 隐私边界：默认保留命题与来源文本中的人名、地名等原文；开启显示层脱敏（`--redact` / \
+         `:redact on`）时个体名与来源文本换成占位符（甲1、甲2…），规则与命题结构不变；\
+         证书不脱敏（`:verify-cert` 需要原文复核）。\n",
     );
 }
 
@@ -1302,13 +1304,8 @@ fn write_gap_body(
             escape_control(&candidate.rule),
             candidate.applicability.summary_zh()
         ));
-        if matches!(
-            candidate.applicability,
-            std_deduce_reason::Applicability::Undecidable { .. }
-        ) {
-            out.push_str(&format!(
-                "{indent}  - 提示：需要为该争点显式指定引用时间（尚未实现）。\n"
-            ));
+        if let Some(advice) = candidate.applicability.advice_zh() {
+            out.push_str(&format!("{indent}  - 提示：{advice}\n"));
         }
         if candidate.missing.is_empty()
             && candidate.blocked_by.is_empty()

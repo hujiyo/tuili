@@ -1285,8 +1285,8 @@ rule 跨期规则 :
         "{out}"
     );
 
-    // `:gap` lists the excluded candidate and tells the reader what would
-    // unblock it (an explicit reference time, not implemented yet).
+    // `:gap` lists the excluded candidate and names the input that would
+    // settle it: partial coverage needs the events split apart, not a date.
     let gap = run_in(
         temp.root(),
         &[
@@ -1303,7 +1303,8 @@ rule 跨期规则 :
     );
     assert!(
         gap_out.contains(
-            "提示：需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
+            "提示：规则只覆盖这个实例的部分事件时间：按事件拆分事实后重查；\
+             是否把规则适用于全部事件是法律判断，系统不选边。"
         ),
         "{gap_out}"
     );
@@ -1388,7 +1389,8 @@ rule 河南规则 :
     );
     assert!(
         gap_out.contains(
-            "提示：需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
+            "提示：规则只覆盖这个实例的部分事件地点：按事件拆分事实后重查；\
+             是否把规则适用于全部事件是法律判断，系统不选边。"
         ),
         "{gap_out}"
     );

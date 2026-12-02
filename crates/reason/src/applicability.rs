@@ -65,8 +65,8 @@
 //! and [`Applicability::Undecidable`] must not fire: the latter already has
 //! evidence that the rule covers only part of the instance's events, and using
 //! it would turn a contradiction into a premise. Both are listed by `:gap` and
-//! `:issues` with their reason; an undecidable one also says that the dispute
-//! needs an explicit reference time, which is not implemented yet.
+//! `:issues` with their reason; [`Applicability::advice_zh`] names the input
+//! that would settle each undecidable reason, one sentence per reason.
 
 use std::collections::BTreeMap;
 
@@ -343,6 +343,14 @@ impl CodeDimension {
             CodeDimension::Territory => "地域",
         }
     }
+
+    /// The declaration keyword a reader writes to declare the hierarchy.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            CodeDimension::Jurisdiction => "jurisdiction",
+            CodeDimension::Territory => "territory",
+        }
+    }
 }
 
 /// The occurrence records a rule instance references.
@@ -476,6 +484,43 @@ impl Applicability {
                 summary
             }
         }
+    }
+
+    /// What would settle a verdict that did not decide, in one Chinese
+    /// sentence; `None` for a decided verdict.
+    ///
+    /// `:gap`, `:issues` and the review report print this after the verdict.
+    /// The remedies differ per reason: an explicit reference time cannot settle
+    /// partial coverage or an undeclared code hierarchy, so no single hint
+    /// serves them all. The inner `match` is exhaustive, so a new reason cannot
+    /// inherit a stale hint.
+    pub fn advice_zh(&self) -> Option<String> {
+        let Applicability::Undecidable { reason, .. } = self else {
+            return None;
+        };
+        Some(match reason {
+            UndecidableReason::InvalidDate { field, .. } => {
+                format!("修正{}的日期后重查。", field.label_zh())
+            }
+            UndecidableReason::InvertedInterval { .. } => {
+                "修正规则声明的生效区间（起点须早于废止日）后重查。".to_owned()
+            }
+            UndecidableReason::PartialDateCoverage { .. } => {
+                "规则只覆盖这个实例的部分事件时间：按事件拆分事实后重查；\
+                 是否把规则适用于全部事件是法律判断，系统不选边。"
+                    .to_owned()
+            }
+            UndecidableReason::IncomparableCode { dimension, .. } => format!(
+                "两个{}代码是上下位关系但未声明层级：补 `{} <子代码> within <父代码>` 声明后重查。",
+                dimension.label_zh(),
+                dimension.keyword()
+            ),
+            UndecidableReason::PartialPlaceCoverage { .. } => {
+                "规则只覆盖这个实例的部分事件地点：按事件拆分事实后重查；\
+                 是否把规则适用于全部事件是法律判断，系统不选边。"
+                    .to_owned()
+            }
+        })
     }
 }
 
@@ -1712,6 +1757,36 @@ mod tests {
         assert!(
             summary.contains("案件管辖 CN-HN（依据层级 CN-HN ⊂ CN 落入规则范围）"),
             "the jurisdiction basis must name the chain: {summary}"
+        );
+    }
+
+    #[test]
+    fn advice_names_the_input_each_undecidable_reason_needs() {
+        let s = scope(Some("1999-01-01"), Some("2021-01-01"), None, None);
+        let verdict = judge(&s, &anchor(None, None, &["2019-05-01", "2022-06-01"], &[]));
+        let advice = verdict.advice_zh().expect("partial coverage has advice");
+        assert!(advice.contains("按事件拆分事实后重查"), "{advice}");
+        assert!(
+            !advice.contains("--as-of"),
+            "an explicit reference time cannot settle partial coverage: {advice}"
+        );
+
+        let s = scope(None, None, None, Some("CN"));
+        let verdict = judge(&s, &anchor(None, None, &[], &["CN-HN"]));
+        let advice = verdict
+            .advice_zh()
+            .expect("an undeclared hierarchy has advice");
+        assert!(
+            advice.contains("`territory <子代码> within <父代码>`"),
+            "{advice}"
+        );
+
+        let decided = Applicability::Applicable {
+            basis: Basis::default(),
+        };
+        assert!(
+            decided.advice_zh().is_none(),
+            "a decided verdict has no advice"
         );
     }
 }

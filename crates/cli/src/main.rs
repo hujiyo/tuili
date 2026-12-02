@@ -640,9 +640,9 @@ use std_deduce_lawpack::{
     OFFICIAL_FILE,
 };
 use std_deduce_reason::{
-    certificate as reason_certificate, shared_revision_group, Applicability, Conflict, Derivation,
-    GapLimit, GapLimits, GapStatus, GapTree, Node as ReasonNode, Provenance, Reasoner, Resolution,
-    Side, MAX_GAP_WITNESS_CANDIDATES,
+    certificate as reason_certificate, shared_revision_group, Conflict, Derivation, GapLimit,
+    GapLimits, GapStatus, GapTree, Node as ReasonNode, Provenance, Reasoner, Resolution, Side,
+    MAX_GAP_WITNESS_CANDIDATES,
 };
 
 /// How a query ended. Only `Proved` is a success; the other two make the
@@ -2935,22 +2935,14 @@ impl Session {
                 scan.excluded.len()
             )
             .ok();
-            let mut has_undecidable = false;
             for excluded in &scan.excluded {
                 writeln!(out, "    ⟨{}⟩：", excluded.rule).ok();
                 for verdict in &excluded.verdicts {
-                    if matches!(verdict, Applicability::Undecidable { .. }) {
-                        has_undecidable = true;
-                    }
                     writeln!(out, "      {}", verdict.summary_zh()).ok();
+                    if let Some(advice) = verdict.advice_zh() {
+                        writeln!(out, "      提示：{advice}").ok();
+                    }
                 }
-            }
-            if has_undecidable {
-                writeln!(
-                    out,
-                    "    提示：无法判定的实例需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
-                )
-                .ok();
             }
         }
         Ok(if scan.issues.is_empty() {
@@ -7026,12 +7018,8 @@ fn render_gap_body(out: &mut impl Write, tree: &GapTree, reasoner: &Reasoner<'_>
             candidate.applicability.summary_zh()
         )
         .ok();
-        if matches!(candidate.applicability, Applicability::Undecidable { .. }) {
-            writeln!(
-                out,
-                "{pad}  提示：需要为该争点显式指定引用时间：在查询命令后追加 --as-of <YYYY-MM-DD>。"
-            )
-            .ok();
+        if let Some(advice) = candidate.applicability.advice_zh() {
+            writeln!(out, "{pad}  提示：{advice}").ok();
         }
         if !candidate.missing.is_empty() {
             writeln!(
