@@ -1,7 +1,7 @@
 //! Kernel proof terms built from a certificate's monotone skeleton.
 //!
-//! [`kernel_proof`] translates a [`Certificate`] into kernel terms and asks
-//! the kernel to check every rule application:
+//! [`kernel_proof`] translates a [`Certificate`] into kernel terms and checks
+//! every rule application against its conclusion:
 //!
 //! * every assumption is pushed into one [`Ctx`], in certificate order, so the
 //!   node citing assumption `i` is `Var(assumptions.len() - 1 - i)`;
@@ -21,6 +21,17 @@
 //! * a [`Node::Gap`] has no proof term and cannot be a premise. A gap may be
 //!   the root; the report then has `root_proved = false`.
 //!
+//! Rule and interpretation steps are checked from the types already
+//! established for their premise proofs. Every cited node was checked by the
+//! kernel at its own conclusion; the step compares that conclusion with the
+//! type the declaration expects and builds the applied term. The accumulated
+//! proof term is not re-inferred as a whole, so the typing check itself stays
+//! shallow instead of descending through the chain. Parameter values are still
+//! checked against their declared domains, and every conclusion must be a
+//! proposition in the empty context before a step can use it. Storing one term
+//! per step still grows with the chain; that is the report's shape, not the
+//! typing rule.
+//!
 //! The check is deliberately monotone: `unless` conditions and guards are not
 //! part of the kernel type of a rule and are not inspected here. A certificate
 //! whose blocker is already proved still has a well-typed monotone proof term.
@@ -29,14 +40,17 @@
 //!
 //! Structural errors (unknown rules, missing or extra bindings, out-of-range
 //! or forward premise references, gaps used as premises, bad assumption
-//! indices) are reported with the node they belong to. The kernel remains the
-//! authority on types: a step is successful only when `check` accepts its
-//! term at the node's conclusion.
+//! indices) are reported with the node they belong to. Every step is checked
+//! against its conclusion: parameters against their declared domains, premise
+//! types against the instantiated premise types, and the conclusion against
+//! the instantiated conclusion.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use std_deduce_kernel::conv::convertible;
+use std_deduce_kernel::check::{
+    check_interpretation_instance, check_rule_instance, PremiseArgument, PremiseSelection,
+};
 use std_deduce_kernel::env::{DeclKind, PremiseKind};
 use std_deduce_kernel::term::is_closed;
 use std_deduce_kernel::{check as kernel_check, Ctx, Env, Expr};
@@ -209,8 +223,6 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                     binding_map.insert(entry.parameter.as_str(), value);
                 }
 
-                let mut arguments =
-                    Vec::with_capacity(rule_decl.params.len() + rule_decl.premises.len());
                 let values: Vec<(std_deduce_kernel::Name, Expr)> = rule_decl                    .params
                     .iter()
                     .map(|(parameter, _)| {
@@ -227,10 +239,12 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                arguments.extend(values.iter().map(|(_, value)| value.clone()));
+                let parameter_values: Vec<Expr> =
+                    values.iter().map(|(_, value)| value.clone()).collect();
                 let selections = resolve_step_choices(id, rule, rule_decl, choices)?;
 
-                for (index, premise) in premises.iter().enumerate() {
+                let mut proof_terms = Vec::with_capacity(premises.len());
+                for premise in premises {
                     if *premise >= cert.nodes.len() {
                         return Err(KernelProofError::at(
                             id,
@@ -254,48 +268,39 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                         };
                         KernelProofError::at(id, format!("前提 {premise} {reason}"))
                     })?;
-                    let argument = match (&rule_decl.premises[index].kind, &selections[index]) {
-                        (PremiseKind::Plain(_), StepChoice::Plain) => proof.clone(),
-                        (PremiseKind::Or(branches), StepChoice::Branch { branch }) => {
-                            // The nested sum is right-leaning and its last
-                            // level joins the last two branches directly, so
-                            // the final branch carries the proof under a bare
-                            // `inr` chain, while every earlier branch ends in
-                            // `inl`. The cited node proves the selected
-                            // branch; the injection is what places that proof
-                            // in the premise's sum type.
-                            let mut term = if *branch + 1 == branches.len() {
-                                proof.clone()
-                            } else {
-                                Expr::inl(proof.clone())
-                            };
-                            for _ in 0..*branch {
-                                term = Expr::inr(term);
-                            }
-                            term
-                        }
-                        (PremiseKind::Exists { .. }, StepChoice::Witness { witness }) => {
-                            // The dependent pair carries the closed witness in
-                            // its first component and the body proof in its
-                            // second; the kernel checks the witness against
-                            // the domain and the proof against the body
-                            // instantiated with that witness.
-                            Expr::pair(witness.clone(), proof.clone())
-                        }
-                        _ => {
-                            return Err(KernelProofError::at(
-                                id,
-                                format!(
-                                    "规则 `{rule}` 的第 {} 个前提的选择与声明不一致",
-                                    index + 1
-                                ),
-                            ));
-                        }
-                    };
-                    arguments.push(argument);
+                    proof_terms.push(proof);
                 }
 
-                let term = Expr::apps(Expr::constant(rule), arguments);
+                // Each premise node was checked by the kernel against its own
+                // conclusion; that conclusion is the type this step consumes.
+                // The proof terms themselves are not re-inferred, so a deep
+                // chain does not recurse through its whole accumulated term.
+                let premise_types: Vec<Expr> = premises
+                    .iter()
+                    .map(|premise| {
+                        cert.node_proposition(*premise)
+                            .map(Expr::from)
+                            .map_err(|message| KernelProofError::at(id, message))
+                    })
+                    .collect::<Result<_, _>>()?;
+                let arguments: Vec<PremiseArgument<'_>> = proof_terms
+                    .iter()
+                    .zip(premise_types.iter())
+                    .zip(selections.iter())
+                    .map(|((proof, ty), selection)| {
+                        let selection = match selection {
+                            StepChoice::Plain => PremiseSelection::Plain,
+                            StepChoice::Branch { branch } => PremiseSelection::Branch(*branch),
+                            StepChoice::Witness { witness } => PremiseSelection::Witness(witness),
+                        };
+                        PremiseArgument {
+                            proof,
+                            ty,
+                            selection,
+                        }
+                    })
+                    .collect();
+
                 let conclusion_expr = Expr::from(conclusion);
                 // The claimed conclusion is a proposition in its own right,
                 // not just a type that happens to match in the assumption
@@ -303,7 +308,15 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                 // well-typed step.
                 kernel_check::check(env, &Ctx::new(), &conclusion_expr, &Expr::Sort(0))
                     .map_err(|error| KernelProofError::at(id, format!("结论不是命题：{error}")))?;
-                kernel_check::check(env, &ctx, &term, &conclusion_expr).map_err(|error| {
+                let term = check_rule_instance(
+                    env,
+                    &ctx,
+                    decl,
+                    &parameter_values,
+                    &arguments,
+                    &conclusion_expr,
+                )
+                .map_err(|error| {
                     KernelProofError::at(
                         id,
                         format!("规则 `{rule}` 的证明项未通过内核检查：{error}"),
@@ -448,27 +461,25 @@ pub fn kernel_proof(env: &Env, cert: &Certificate) -> Result<KernelProofReport, 
                 // `Const(interpretation)` applied to the premise proof: the
                 // kernel's declaration type is `from → to`, so the term's type
                 // is the declaration's `to`. The certificate's conclusion must
-                // be that `to`, not merely a proposition.
-                let term = Expr::apps(Expr::constant(&entry.id), [proof.clone()]);
+                // be that `to`, not merely a proposition. The premise proof was
+                // checked at its own conclusion already; this step checks that
+                // conclusion against `from` without re-inferring the term.
+                let premise_ty = cert
+                    .node_proposition(*premise)
+                    .map(Expr::from)
+                    .map_err(|message| KernelProofError::at(id, message))?;
                 let conclusion_expr = Expr::from(conclusion);
-                let same_to = convertible(env, &Ctx::new(), &conclusion_expr, &declared.to)
-                    .map_err(|error| {
-                        KernelProofError::at(id, format!("无法判定解释结论与声明是否等价：{error}"))
-                    })?;
-                if !same_to {
-                    return Err(KernelProofError::at(
-                        id,
-                        format!(
-                            "解释 `{}` 的结论应当是 `{}`，本步写的是 `{}`",
-                            entry.id,
-                            std_deduce_kernel::pretty::print_expr(&declared.to),
-                            std_deduce_kernel::pretty::print_expr(&conclusion_expr)
-                        ),
-                    ));
-                }
                 kernel_check::check(env, &Ctx::new(), &conclusion_expr, &Expr::Sort(0))
                     .map_err(|error| KernelProofError::at(id, format!("结论不是命题：{error}")))?;
-                kernel_check::check(env, &ctx, &term, &conclusion_expr).map_err(|error| {
+                let term = check_interpretation_instance(
+                    env,
+                    &ctx,
+                    declared,
+                    proof,
+                    &premise_ty,
+                    &conclusion_expr,
+                )
+                .map_err(|error| {
                     KernelProofError::at(
                         id,
                         format!("解释 `{}` 的证明项未通过内核检查：{error}", entry.id),

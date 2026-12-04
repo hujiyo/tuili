@@ -374,6 +374,112 @@ fn rule_constant_needs_every_premise_and_is_not_a_prop() {
 }
 
 #[test]
+fn rule_instance_checks_premise_types_without_re_inferring_proofs() {
+    let env = rule_constant_env();
+    let ctx = Ctx::new();
+    let premise_ty = Expr::app(c("P"), c("甲"));
+    let conclusion = Expr::app(c("Q"), c("甲"));
+    let arguments = [check::PremiseArgument {
+        proof: &c("h"),
+        ty: &premise_ty,
+        selection: check::PremiseSelection::Plain,
+    }];
+    let term = check::check_rule_instance(
+        &env,
+        &ctx,
+        env.get(&name("r")).expect("the rule is declared"),
+        &[c("甲")],
+        &arguments,
+        &conclusion,
+    )
+    .expect("the instance checks from the premise type");
+    assert_eq!(term, Expr::apps(c("r"), [c("甲"), c("h")]));
+    check::check(&env, &ctx, &term, &conclusion).expect("the built term has the conclusion");
+}
+
+#[test]
+fn rule_instance_rejects_a_premise_type_that_does_not_match() {
+    let env = rule_constant_env();
+    let ctx = Ctx::new();
+    let wrong_premise_ty = Expr::app(c("Q"), c("甲"));
+    let arguments = [check::PremiseArgument {
+        proof: &c("h"),
+        ty: &wrong_premise_ty,
+        selection: check::PremiseSelection::Plain,
+    }];
+    let error = check::check_rule_instance(
+        &env,
+        &ctx,
+        env.get(&name("r")).expect("the rule is declared"),
+        &[c("甲")],
+        &arguments,
+        &Expr::app(c("Q"), c("甲")),
+    )
+    .expect_err("a premise proof of the wrong type must be refused");
+    assert!(error.to_string().contains("前提"), "{error}");
+}
+
+#[test]
+fn rule_instance_rejects_a_conclusion_that_does_not_match() {
+    let env = rule_constant_env();
+    let ctx = Ctx::new();
+    let premise_ty = Expr::app(c("P"), c("甲"));
+    let arguments = [check::PremiseArgument {
+        proof: &c("h"),
+        ty: &premise_ty,
+        selection: check::PremiseSelection::Plain,
+    }];
+    let error = check::check_rule_instance(
+        &env,
+        &ctx,
+        env.get(&name("r")).expect("the rule is declared"),
+        &[c("甲")],
+        &arguments,
+        &Expr::app(c("P"), c("甲")),
+    )
+    .expect_err("a conclusion the rule does not yield must be refused");
+    assert!(matches!(error, Error::TypeMismatch { .. }), "{error}");
+}
+
+#[test]
+fn interpretation_instance_checks_premise_and_conclusion_types() {
+    let mut env = rule_constant_env();
+    let ctx = Ctx::new();
+    let from = Expr::app(c("P"), c("甲"));
+    let to = Expr::app(c("Q"), c("甲"));
+    let interpretation = std_deduce_kernel::env::Interpretation {
+        name: name("i"),
+        from: from.clone(),
+        to: to.clone(),
+        direction: InterpretationDirection::Literal,
+        sources: vec![],
+    };
+    env.insert(
+        Decl {
+            name: name("i"),
+            kind: DeclKind::Interpretation(Box::new(interpretation.clone())),
+            ty: Expr::pi(from.clone(), to.clone()),
+            sources: vec![],
+            scope: Default::default(),
+            occurred_at: None,
+            occurred_in: None,
+            index: 0,
+        },
+        &ctx,
+    )
+    .expect("the interpretation is declared");
+    let term =
+        check::check_interpretation_instance(&env, &ctx, &interpretation, &c("h"), &from, &to)
+            .expect("the interpretation application checks");
+    check::check(&env, &ctx, &term, &to).expect("the premise is applied to the declared type");
+
+    let error =
+        check::check_interpretation_instance(&env, &ctx, &interpretation, &c("h"), &from, &from)
+            .expect_err("a conclusion other than `to` must be refused");
+    assert!(error.to_string().contains("结论"), "{error}");
+}
+
+#[test]
 fn a_rule_must_be_well_typed() {
     // A rule whose conclusion is not a proposition must be refused.
     let mut env = Env::new();

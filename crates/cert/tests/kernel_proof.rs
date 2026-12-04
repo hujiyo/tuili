@@ -560,3 +560,47 @@ fn a_forged_witness_pair_is_rejected_by_the_kernel() {
     let error = kernel_proof(&env, &cert).expect_err("a forged witness does not type-check");
     assert_eq!(error.node, Some(1), "{error}");
 }
+
+/// A 512-step chain (each rule consumes the previous conclusion) must not
+/// exhaust the call stack.
+///
+/// The reasoner's 256-round limit does not apply here: the certificate is
+/// built by hand, exactly as `:verify-cert` would read one. Before the
+/// instance check worked from established premise types, checking step `n`
+/// re-inferred the whole accumulated proof term, so the depth grew with the
+/// chain and this test overflowed around 500 steps. The kernel still checks
+/// every step: parameter values against their domains, each premise against
+/// its instantiated premise type, and the conclusion against the rule's
+/// instantiated conclusion.
+#[test]
+fn a_512_step_chain_does_not_overflow_the_call_stack() {
+    const LEN: usize = 512;
+    let mut source = String::new();
+    for index in 0..=LEN {
+        source.push_str(&format!("pred P{index} : Prop\n"));
+    }
+    source.push_str("\naxiom F0 : P0\n  source text \"测试\" locator \"F0\"\n\n");
+    for index in 1..=LEN {
+        source.push_str(&format!(
+            "rule R{index} :\n  premise P{}\n  conclude P{index}\n  source text \"测试\" locator \"R{index}\"\n\n",
+            index - 1
+        ));
+    }
+    let env = env(&source);
+
+    let mut nodes = vec![assumption_node(0)];
+    for index in 1..=LEN {
+        nodes.push(rule_node(
+            &env,
+            &format!("R{index}"),
+            constant(&format!("P{index}")),
+            vec![index - 1],
+            Vec::new(),
+        ));
+    }
+    let cert = certificate(vec![premise(constant("P0"))], nodes, Some(LEN));
+
+    let report = kernel_proof(&env, &cert).expect("the chain checks step by step");
+    assert!(report.root_proved);
+    assert_eq!(report.steps.len(), LEN);
+}

@@ -4,13 +4,19 @@
 //! a function type rather than inferred, because inferring them requires an
 //! annotation the kernel does not accept guesses for. Everything else is
 //! synthesised and compared by definitional equality.
+//!
+//! [`check_rule_instance`] and [`check_interpretation_instance`] apply the
+//! same relation to a fully applied step from the types already established
+//! for its premise proofs. They do not re-infer those proofs, so checking a
+//! long derivation chain stays shallow; the caller must pass types this
+//! kernel already checked in the same context.
 
 use crate::builtin;
 use crate::conv::convertible;
-use crate::env::{Ctx, Env};
+use crate::env::{Ctx, Decl, DeclKind, Env, Interpretation, PremiseKind};
 use crate::error::{Error, Result};
 use crate::norm::whnf;
-use crate::term::{instantiate, Expr};
+use crate::term::{instantiate, is_closed, Expr, Name};
 
 /// Infer the type of `e`.
 pub fn infer(env: &Env, ctx: &Ctx, e: &Expr) -> Result<Expr> {
@@ -250,6 +256,317 @@ pub fn check(env: &Env, ctx: &Ctx, e: &Expr, ty: &Expr) -> Result<()> {
 
 pub fn check_is_type(env: &Env, ctx: &Ctx, e: &Expr) -> Result<()> {
     infer_sort(env, ctx, e).map(|_| ())
+}
+
+/// How one premise proof meets a compound premise.
+///
+/// A plain premise is the proof itself. A disjunctive premise accepts one
+/// branch, and an existential premise accepts one closed witness.
+pub enum PremiseSelection<'a> {
+    Plain,
+    Branch(usize),
+    Witness(&'a Expr),
+}
+
+/// One premise proof of a rule instance and the type already established for it.
+///
+/// `proof` is the term cited by the certificate and `ty` is the conclusion that
+/// this kernel established for it in the same context. The caller must not
+/// pass an unchecked or foreign type: the application rule below uses `ty`
+/// in place of re-inferring the proof.
+pub struct PremiseArgument<'a> {
+    pub proof: &'a Expr,
+    pub ty: &'a Expr,
+    pub selection: PremiseSelection<'a>,
+}
+
+/// Check a fully applied rule constant from the types of its premise proofs.
+///
+/// Parameters are checked against their declared domains, every premise type
+/// against the instantiated premise type (including the selected disjunction
+/// branch or existential witness), and the conclusion against the instantiated
+/// rule conclusion. The premise proofs themselves are *not* re-inferred: each
+/// one was already checked by this kernel against `PremiseArgument::ty`, and
+/// that checked type is what enters the application rule. This keeps a long
+/// derivation chain from descending through its whole proof term at every
+/// step.
+///
+/// Every argument stays structural: an unknown witness, a branch outside the
+/// declared disjunction, a non-closed witness, or a premise count that does not
+/// match the declaration is refused explicitly.
+pub fn check_rule_instance(
+    env: &Env,
+    ctx: &Ctx,
+    declaration: &Decl,
+    parameters: &[Expr],
+    premises: &[PremiseArgument<'_>],
+    conclusion: &Expr,
+) -> Result<Expr> {
+    let DeclKind::Rule(declared) = &declaration.kind else {
+        return Err(Error::other(format!("`{}` 不是规则", declaration.name)));
+    };
+    let rule = declared.as_ref();
+    let rule_name = &declaration.name;
+    if parameters.len() != rule.params.len() {
+        return Err(Error::other(format!(
+            "规则 `{rule_name}` 有 {} 个参数，本步记录了 {} 个",
+            rule.params.len(),
+            parameters.len()
+        )));
+    }
+    if premises.len() != rule.premises.len() {
+        return Err(Error::other(format!(
+            "规则 `{rule_name}` 有 {} 个前提，本步引用了 {} 个",
+            rule.premises.len(),
+            premises.len()
+        )));
+    }
+
+    let mut ty = whnf(env, &declaration.ty)?;
+    let mut arguments = Vec::with_capacity(parameters.len() + premises.len());
+
+    for (index, value) in parameters.iter().enumerate() {
+        let (parameter, _) = &rule.params[index];
+        let (domain, codomain) = match whnf(env, &ty)? {
+            Expr::Pi {
+                domain, codomain, ..
+            } => (domain, codomain),
+            other => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的参数 `{parameter}` 无法应用：剩余类型 \
+                     `{other}` 不是函数类型"
+                )))
+            }
+        };
+        check(env, ctx, value, &domain).map_err(|error| {
+            Error::other(format!(
+                "规则 `{rule_name}` 的参数 `{parameter}`（第 {} 个）不符合声明的类型：{error}",
+                index + 1
+            ))
+        })?;
+        arguments.push(value.clone());
+        ty = whnf(env, &instantiate(&codomain, value))?;
+    }
+
+    for (index, (premise_declaration, premise)) in rule.premises.iter().zip(premises).enumerate() {
+        let (domain, codomain) = match ty {
+            Expr::Pi {
+                domain, codomain, ..
+            } => (domain, codomain),
+            other => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的第 {} 个前提无法应用：剩余类型 `{other}` 不是函数类型",
+                    index + 1
+                )))
+            }
+        };
+        let argument = match (&premise_declaration.kind, &premise.selection) {
+            (PremiseKind::Plain(_), PremiseSelection::Plain) => {
+                premise_type_matches(env, ctx, premise.ty, &domain, rule_name, index, "前提")?;
+                premise.proof.clone()
+            }
+            (PremiseKind::Or(branches), PremiseSelection::Branch(branch)) => {
+                if *branch >= branches.len() {
+                    return Err(Error::other(format!(
+                        "规则 `{rule_name}` 的第 {} 个前提只有 {} 个分支，选择指向第 {} 个",
+                        index + 1,
+                        branches.len(),
+                        branch + 1
+                    )));
+                }
+                let branch_type = branch_type(&domain, *branch, branches.len(), rule_name, index)?;
+                premise_type_matches(
+                    env,
+                    ctx,
+                    premise.ty,
+                    &branch_type,
+                    rule_name,
+                    index,
+                    "析取前提所选分支",
+                )?;
+                let mut argument = if *branch + 1 == branches.len() {
+                    premise.proof.clone()
+                } else {
+                    Expr::inl(premise.proof.clone())
+                };
+                for _ in 0..*branch {
+                    argument = Expr::inr(argument);
+                }
+                argument
+            }
+            (PremiseKind::Exists { .. }, PremiseSelection::Witness(witness)) => {
+                let witness: &Expr = witness;
+                if !is_closed(witness) {
+                    return Err(Error::other(format!(
+                        "规则 `{rule_name}` 的第 {} 个存在前提的见证不是闭合项",
+                        index + 1
+                    )));
+                }
+                // The instantiated expected type is the dependent pair; its
+                // body is already in the scope where `witness` is the innermost
+                // binder, so instantiating it with the witness gives the body
+                // type this premise proof must have.
+                let Expr::Sigma {
+                    domain: witness_domain,
+                    body,
+                    ..
+                } = domain.as_ref()
+                else {
+                    return Err(Error::other(format!(
+                        "规则 `{rule_name}` 的第 {} 个前提的声明类型不是二元组：`{domain}`",
+                        index + 1
+                    )));
+                };
+                check(env, ctx, witness, witness_domain).map_err(|error| {
+                    Error::other(format!(
+                        "规则 `{rule_name}` 的第 {} 个存在前提的见证不符合其声明类型：{error}",
+                        index + 1
+                    ))
+                })?;
+                let body_ty = instantiate(body, witness);
+                premise_type_matches(
+                    env,
+                    ctx,
+                    premise.ty,
+                    &body_ty,
+                    rule_name,
+                    index,
+                    "存在前提见证体",
+                )?;
+                Expr::pair(witness.clone(), premise.proof.clone())
+            }
+            (PremiseKind::Plain(_), _) => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的第 {} 个前提是普通命题，不能记录分支或见证",
+                    index + 1
+                )))
+            }
+            (PremiseKind::Or(_), PremiseSelection::Plain) => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的第 {} 个前提是析取，本步没有记录分支",
+                    index + 1
+                )))
+            }
+            (PremiseKind::Or(_), PremiseSelection::Witness(_)) => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的第 {} 个前提是析取，不能记录见证",
+                    index + 1
+                )))
+            }
+            (PremiseKind::Exists { .. }, PremiseSelection::Plain) => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的第 {} 个前提是存在量词，本步没有记录见证",
+                    index + 1
+                )))
+            }
+            (PremiseKind::Exists { .. }, PremiseSelection::Branch(_)) => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的第 {} 个前提是存在量词，不能记录分支",
+                    index + 1
+                )))
+            }
+        };
+        arguments.push(argument.clone());
+        ty = whnf(env, &instantiate(&codomain, &argument))?;
+    }
+
+    if !convertible(env, ctx, &ty, conclusion)? {
+        return Err(Error::TypeMismatch {
+            expected: conclusion.clone(),
+            actual: ty,
+        });
+    }
+
+    Ok(Expr::apps(Expr::constant(rule_name), arguments))
+}
+
+/// Check that a premise proof's established type is the type the declaration
+/// expects at this position.
+fn premise_type_matches(
+    env: &Env,
+    ctx: &Ctx,
+    established: &Expr,
+    expected: &Expr,
+    rule_name: &Name,
+    index: usize,
+    what: &str,
+) -> Result<()> {
+    if convertible(env, ctx, established, expected)? {
+        return Ok(());
+    }
+    Err(Error::other(format!(
+        "规则 `{rule_name}` 的第 {} 个{what}的类型与声明不符：声明期望 `{}`，引用节点证明的是 `{}`",
+        index + 1,
+        expected,
+        established
+    )))
+}
+
+/// The type of the selected branch of an instantiated disjunction premise.
+///
+/// The declaration builds a right-leaning nested sum; branch `b` is reached
+/// with `b` right projections, then the left side (or the last branch itself).
+fn branch_type(
+    domain: &Expr,
+    branch: usize,
+    branch_count: usize,
+    rule_name: &Name,
+    index: usize,
+) -> Result<Expr> {
+    let mut node = domain;
+    for _ in 0..branch {
+        match node {
+            Expr::Sum { right, .. } => node = right.as_ref(),
+            other => {
+                return Err(Error::other(format!(
+                    "规则 `{rule_name}` 的第 {} 个前提的析取类型不是和类型：`{other}`",
+                    index + 1
+                )))
+            }
+        }
+    }
+    if branch + 1 == branch_count {
+        return Ok(node.clone());
+    }
+    match node {
+        Expr::Sum { left, .. } => Ok(left.as_ref().clone()),
+        other => Err(Error::other(format!(
+            "规则 `{rule_name}` 的第 {} 个前提的析取类型不是和类型：`{other}`",
+            index + 1
+        ))),
+    }
+}
+
+/// Check one interpretation application from the type already established for
+/// its premise proof.
+///
+/// The premise type must be the declaration's `from`, and the conclusion must
+/// be its `to`. The premise proof is not re-inferred; it was already checked by
+/// this kernel against the type the caller passes.
+pub fn check_interpretation_instance(
+    env: &Env,
+    ctx: &Ctx,
+    interpretation: &Interpretation,
+    premise_term: &Expr,
+    premise_ty: &Expr,
+    conclusion: &Expr,
+) -> Result<Expr> {
+    if !convertible(env, ctx, premise_ty, &interpretation.from)? {
+        return Err(Error::other(format!(
+            "解释 `{}` 的前提应当是 `{}`，本步引用的节点证明的是 `{}`",
+            interpretation.name, interpretation.from, premise_ty
+        )));
+    }
+    if !convertible(env, ctx, conclusion, &interpretation.to)? {
+        return Err(Error::other(format!(
+            "解释 `{}` 的结论应当是 `{}`，本步写的是 `{}`",
+            interpretation.name, interpretation.to, conclusion
+        )));
+    }
+    Ok(Expr::apps(
+        Expr::constant(&interpretation.name),
+        [premise_term.clone()],
+    ))
 }
 
 /// Type a fully applied `less` / `le`, whose operands may be integers or dates.
